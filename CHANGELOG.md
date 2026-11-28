@@ -22,6 +22,8 @@
 - Failed thumbnail fetches retry after a cooldown; visible-tile texture budget raised.
 - Documentation: corrected binary name, test counts, `GPHOTOS_ROOT` default and
   installed command in examples.
+- "Log out of ALL accounts" now runs immediately; its flag was checked earlier
+  in the same frame and never took effect.
 
 ### Changed
 - README rewritten to lead with installation and first run.

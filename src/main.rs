@@ -9592,7 +9592,6 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 let mut ignore: Option<usize> = None;
                 let mut restore: Option<AccountKey> = None;
                 let mut logout_one: Option<AccountKey> = None;
-                let mut logout_all = false;
                 let mut shown = 0;
                 for a in &list {
                     let key = (a.jar.clone(), a.email.clone());
@@ -9680,9 +9679,6 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 if let Some((jar, email)) = logout_one {
                     self.logout_one(&jar, &email);
                 }
-                if logout_all {
-                    self.logout_all();
-                }
                 // hidden accounts must be recoverable, otherwise a user can
                 // hide every account and lock themselves out of switching
                 let hidden_now: Vec<AccountKey> = self.hidden.iter().cloned().collect();
@@ -9704,7 +9700,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 }
                 ui.separator();
                 if ui.button(egui::RichText::new("log out of ALL accounts").color(RED)).clicked() {
-                    logout_all = true;
+                    self.logout_all();
                 }
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("add to:").size(11.0).color(INK_SOFT));
