@@ -11,6 +11,7 @@
   native animation (rotating sun, drifting/bobbing cloud).
 - CI workflow: build, Rust unit tests, cookie-helper tests, installer syntax check.
 - Tag-triggered (`v*`) release workflow that attaches a Linux x86-64 tarball.
+- Informational Windows and macOS compile checks in CI (both passing).
 - GitHub issue and pull request templates, code of conduct; repository description
   and topics.
 

@@ -70,3 +70,6 @@ and registers the `gphotos://` link scheme. The executable is `gphotos`.
 
 No installer is bundled yet. Build with `cargo build --release` and run the
 binary. The window icon is embedded in the executable on all platforms.
+Windows and macOS builds are compile-checked in CI; they do not have automated
+sign-in — use the cookie-export import described in
+[docs/WINDOWS-SIGNIN.md](docs/WINDOWS-SIGNIN.md).
