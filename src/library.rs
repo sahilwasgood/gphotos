@@ -2296,6 +2296,14 @@ mod tests {
         assert_eq!(ok.email, "me@gmail.com");
     }
 
+    #[test]
+    fn empty_revalidation_page_discards_stale_session() {
+        let s = fixture_session("brave|Default", "me@gmail.com");
+        // An empty response is a failed revalidation fetch. Keeping the old
+        // session here makes every RPC answer [7] with a stale at-token.
+        assert!(revalidate_cached(Some(s), Some(String::new())).is_none());
+    }
+
     // The shape Session::import_sessions writes for a Windows ABE export: all
     // RPC tokens empty until the first revalidation.
     fn imported_session_value() -> serde_json::Value {
