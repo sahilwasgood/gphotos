@@ -26,11 +26,8 @@ jobs:
       - name: Check installer syntax
         run: bash -n install.sh
 
-  # Informational: no maintainer on these platforms yet, so a failure is
-  # reported but does not block the green Linux build.
   build-windows:
     runs-on: windows-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
@@ -40,7 +37,6 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
