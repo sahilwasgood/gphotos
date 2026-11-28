@@ -2465,8 +2465,8 @@ fn set_theme(ctx: &egui::Context) {
     v.extreme_bg_color = PAPER_DARK;
     v.override_text_color = Some(INK);
     v.widgets.noninteractive.bg_fill = PAPER;
-    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, INK);
-    v.widgets.noninteractive.bg_stroke = Stroke::new(1.5, INK_SOFT);
+    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, INK);
+    v.widgets.noninteractive.bg_stroke = Stroke::new(1.5_f32, INK_SOFT);
     for state in [
         &mut style.visuals.widgets.inactive,
         &mut style.visuals.widgets.hovered,
@@ -2474,8 +2474,8 @@ fn set_theme(ctx: &egui::Context) {
     ] {
         state.bg_fill = Color32::from_rgb(0xff, 0xfd, 0xf5);
         state.weak_bg_fill = Color32::from_rgb(0xff, 0xfd, 0xf5);
-        state.bg_stroke = Stroke::new(2.0, INK);
-        state.fg_stroke = Stroke::new(2.0, INK);
+        state.bg_stroke = Stroke::new(2.0_f32, INK);
+        state.fg_stroke = Stroke::new(2.0_f32, INK);
         state.rounding = egui::Rounding::same(9.0);
     }
     style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xff, 0xf3, 0xd8);
@@ -2484,12 +2484,12 @@ fn set_theme(ctx: &egui::Context) {
     style.visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0xff, 0xe9, 0xc9);
     // highlighter-pen selection: yellow marker with ink text on top
     style.visuals.selection.bg_fill = Color32::from_rgb(0xff, 0xe9, 0xa8);
-    style.visuals.selection.stroke = Stroke::new(2.0, INK);
+    style.visuals.selection.stroke = Stroke::new(2.0_f32, INK);
     style.visuals.hyperlink_color = BLUE;
     // disabled controls must stay readable too
-    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(2.0, INK_SOFT);
+    style.visuals.widgets.noninteractive.fg_stroke = Stroke::new(2.0_f32, INK_SOFT);
     // sync every remaining default color into the sketch palette
-    style.visuals.window_stroke = Stroke::new(2.0, INK);
+    style.visuals.window_stroke = Stroke::new(2.0_f32, INK);
     style.visuals.window_shadow = egui::Shadow::NONE;
     style.visuals.popup_shadow = egui::Shadow::NONE;
     style.visuals.striped = false;
@@ -3482,7 +3482,7 @@ impl App {
                 Vec2::new(galley.size().x + 14.0, 26.0),
             );
             painter.rect_filled(bubble, 13.0, PAPER);
-            painter.rect_stroke(bubble, 13.0, Stroke::new(1.4, INK));
+            painter.rect_stroke(bubble, 13.0, Stroke::new(1.4_f32, INK));
             painter.galley(
                 Pos2::new(bubble.left() + 7.0, bubble.center().y - galley.size().y * 0.5),
                 galley,
@@ -3508,7 +3508,7 @@ impl App {
             .frame(
                 egui::Frame::none()
                     .fill(PAPER)
-                    .stroke(Stroke::new(1.5, INK))
+                    .stroke(Stroke::new(1.5_f32, INK))
                     .rounding(egui::Rounding::same(10.0))
                     .inner_margin(egui::Margin::same(14.0)),
             )
@@ -3630,7 +3630,7 @@ impl App {
     fn storage_report(&self, ui: &mut egui::Ui, st: &library::StorageStats) {
         egui::Frame::none()
             .fill(PAPER.gamma_multiply(0.97))
-            .stroke(Stroke::new(1.0, INK_SOFT.gamma_multiply(0.5)))
+            .stroke(Stroke::new(1.0_f32, INK_SOFT.gamma_multiply(0.5)))
             .rounding(egui::Rounding::same(9.0))
             .inner_margin(egui::Margin::symmetric(12.0, 10.0))
             .show(ui, |ui| {
@@ -4122,7 +4122,7 @@ impl App {
         .frame(
             egui::Frame::none()
                 .fill(PAPER)
-                .stroke(Stroke::new(1.5, INK))
+                .stroke(Stroke::new(1.5_f32, INK))
                 .rounding(egui::Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(16.0)),
         )
@@ -5605,7 +5605,7 @@ impl App {
             if self.current_lib_view() == "recent" && setting("onboarded", "0") != "1" {
                 egui::Frame::none()
                     .fill(PAPER)
-                    .stroke(Stroke::new(1.5, INK))
+                    .stroke(Stroke::new(1.5_f32, INK))
                     .rounding(egui::Rounding::same(10.0))
                     .inner_margin(egui::Margin::same(16.0))
                     .show(ui, |ui| {
@@ -6458,7 +6458,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         let painter = ui.painter_at(cell);
         painter.rect_filled(cell, 3.0, if selected { YELLOW } else { PAPER_DARK });
         if selected {
-            painter.rect_stroke(cell, 3.0, Stroke::new(3.0, RED));
+            painter.rect_stroke(cell, 3.0, Stroke::new(3.0_f32, RED));
         }
         let mut tex_id = None;
         let thumb_img = {
@@ -6508,11 +6508,11 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             let c = corner.center();
             painter.line_segment(
                 [c + Vec2::new(-5.0, 0.0), c + Vec2::new(-1.5, 4.0)],
-                Stroke::new(2.5, INK),
+                Stroke::new(2.5_f32, INK),
             );
             painter.line_segment(
                 [c + Vec2::new(-1.5, 4.0), c + Vec2::new(4.5, -4.0)],
-                Stroke::new(2.5, INK),
+                Stroke::new(2.5_f32, INK),
             );
         }
         // test hook: GPHOTOS_HOVER=<media key> previews one tile without a pointer
@@ -6810,7 +6810,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         painter.rect_stroke(
             cell,
             4.0,
-            Stroke::new(if selected { 3.0 } else { 2.0 }, if selected { RED } else { INK }),
+            Stroke::new(if selected { 3.0_f32 } else { 2.0_f32 }, if selected { RED } else { INK }),
         );
         let thumb_img = {
             let guard = self.thumbs.lock().unwrap();
@@ -6863,7 +6863,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 .iter()
                 .map(|&(x, y)| q + Vec2::new(x - 8.0, y - 8.0))
                 .collect();
-            painter.add(egui::Shape::line(pts, Stroke::new(1.2, Color32::WHITE)));
+            painter.add(egui::Shape::line(pts, Stroke::new(1.2_f32, Color32::WHITE)));
         }
         // the same corner picker the photo grid has
         let corner = Rect::from_min_size(cell.left_top() + Vec2::new(6.0, 6.0), Vec2::splat(20.0));
@@ -6874,8 +6874,8 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         );
         if selected {
             let q = corner.center();
-            painter.line_segment([q + Vec2::new(-5.0, 0.0), q + Vec2::new(-1.5, 4.0)], Stroke::new(2.5, INK));
-            painter.line_segment([q + Vec2::new(-1.5, 4.0), q + Vec2::new(4.5, -4.0)], Stroke::new(2.5, INK));
+            painter.line_segment([q + Vec2::new(-5.0, 0.0), q + Vec2::new(-1.5, 4.0)], Stroke::new(2.5_f32, INK));
+            painter.line_segment([q + Vec2::new(-1.5, 4.0), q + Vec2::new(4.5, -4.0)], Stroke::new(2.5_f32, INK));
         }
         // name + count strip along the bottom
         let strip = Rect::from_min_max(
@@ -8015,7 +8015,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                         Color32::from_white_alpha(185)
                     },
                 );
-                ui.painter().circle_stroke(c, 13.0, Stroke::new(2.0, INK));
+                ui.painter().circle_stroke(c, 13.0, Stroke::new(2.0_f32, INK));
                 ui.painter().add(egui::Shape::convex_polygon(
                     vec![
                         c + Vec2::new(-3.0, -6.0),
@@ -8040,7 +8040,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 let c = pic.center();
                 ui.painter().circle_filled(c, 25.0, Color32::from_black_alpha(150));
                 ui.painter()
-                    .circle_stroke(c, 25.0, Stroke::new(1.5, Color32::from_white_alpha(200)));
+                    .circle_stroke(c, 25.0, Stroke::new(1.5_f32, Color32::from_white_alpha(200)));
                 ui.painter().add(egui::Shape::convex_polygon(
                     vec![
                         c + Vec2::new(-5.5, -10.0),
@@ -10091,7 +10091,7 @@ fn keys_card(ctx: &egui::Context) {
         .frame(
             egui::Frame::none()
                 .fill(PAPER)
-                .stroke(Stroke::new(1.5, INK))
+                .stroke(Stroke::new(1.5_f32, INK))
                 .rounding(egui::Rounding::same(10.0))
                 .inner_margin(egui::Margin::same(16.0)),
         )
@@ -11177,7 +11177,7 @@ fn icon_star(p: &egui::Painter, c: Pos2, hot: f32, t: f64, filled: bool, col: Co
             p.add(egui::Shape::convex_polygon(vec![c, w[0], w[1]], col, Stroke::NONE));
         }
     }
-    p.add(egui::Shape::closed_line(pts, Stroke::new(if filled { 1.4 } else { 1.6 }, col)));
+    p.add(egui::Shape::closed_line(pts, Stroke::new(if filled { 1.4_f32 } else { 1.6_f32 }, col)));
 }
 
 fn icon_speaker(
@@ -11222,7 +11222,7 @@ fn icon_speaker(
             }
             p.add(egui::Shape::line(
                 pts,
-                Stroke::new(1.5, col.gamma_multiply(a)),
+                Stroke::new(1.5_f32, col.gamma_multiply(a)),
             ));
         }
     }
@@ -11230,7 +11230,7 @@ fn icon_speaker(
 
 fn icon_share(p: &egui::Painter, c: Pos2, _hot: f32, _t: f64, col: Color32) {
     // the familiar three-dot share glyph
-    let s = Stroke::new(1.5, col);
+    let s = Stroke::new(1.5_f32, col);
     let a = c + Vec2::new(4.5, -5.0);
     let b = c + Vec2::new(-5.0, 0.0);
     let d = c + Vec2::new(4.5, 5.0);
@@ -11244,7 +11244,7 @@ fn icon_share(p: &egui::Painter, c: Pos2, _hot: f32, _t: f64, col: Color32) {
 fn icon_loop(p: &egui::Painter, c: Pos2, hot: f32, _t: f64, active: bool, col: Color32) {
     let _ = (hot, active);
     // a plain repeat sign, not a spinning lasso
-    let s = Stroke::new(1.6, col);
+    let s = Stroke::new(1.6_f32, col);
     p.add(egui::Shape::line(
         vec![c + Vec2::new(-6.0, -2.6), c + Vec2::new(4.5, -2.6)],
         s,
