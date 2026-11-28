@@ -10,6 +10,7 @@
 - Transparent logo exports in `assets/`, using the app's own `draw_logo()` art and
   native animation (rotating sun, drifting/bobbing cloud).
 - CI workflow: build, Rust unit tests, cookie-helper tests, installer syntax check.
+- Tag-triggered (`v*`) release workflow that attaches a Linux x86-64 tarball.
 - GitHub issue and pull request templates, code of conduct; repository description
   and topics.
 
