@@ -1,7 +1,8 @@
 # Contributing
 
 Thanks for helping improve gphotos. It is a GPL-3.0 project; by contributing
-you agree that your work is licensed the same way.
+you agree that your work is licensed the same way. Please follow the
+[code of conduct](CODE_OF_CONDUCT.md) in all project spaces.
 
 ## Before you start
 
