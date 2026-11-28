@@ -10,7 +10,8 @@
 - Transparent logo exports in `assets/`, using the app's own `draw_logo()` art and
   native animation (rotating sun, drifting/bobbing cloud).
 - CI workflow: build, Rust unit tests, cookie-helper tests, installer syntax check.
-- GitHub issue and pull request templates; repository description and topics.
+- GitHub issue and pull request templates, code of conduct; repository description
+  and topics.
 
 ### Fixed
 - Agent CLI now recovers automatically from a stale cached session token instead
