@@ -26,3 +26,7 @@ your needs. No feature is faked to look complete.
 8. **Colab batch job** — signed URLs are written to a local `urls.tsv` and
    pasted into the notebook manually. They expire, so regenerate the job right
    before running it. `urls.tsv` is never part of the uploaded bundle.
+9. **Session refresh** — if the app cannot reach photos.google.com to refresh
+   your session token, it drops the cached session rather than reuse a stale one
+   that would make every request fail. You may need to sign in again once you
+   are back online.

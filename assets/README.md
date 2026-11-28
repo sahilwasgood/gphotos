@@ -16,6 +16,8 @@ Two distinct marks:
   0.35 rad/s, the cloud drifts at 0.9 rad/s and bobs at 2.2 rad/s. 160 frames at
   20 fps (8 seconds), transparent, loops.
 - `logo.gif` — 468×504 transparency fallback for editors that cannot import APNG.
+- `logo-readme.gif` — 320×345 version composited on the paper colour so it reads
+  correctly in both light and dark GitHub themes. Used as the README hero.
 - `render_logo.py` — ports `draw_logo()` and the sketchy drawing helpers exactly,
   so the exports can be regenerated from the same code path. Needs Pillow
   (`python3 -m pip install pillow`) and ffmpeg to assemble the animation:
