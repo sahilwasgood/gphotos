@@ -16,6 +16,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install ALSA headers for cpal
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Unit tests
+        run: cargo test --bin gphotos
+      - name: Companion helper tests
+        run: python3 -m unittest discover -s companion/tests
       - name: Build
         run: cargo build --release
       - name: Package
