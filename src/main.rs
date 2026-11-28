@@ -5739,7 +5739,7 @@ impl App {
                         .as_ref()
                         .and_then(|k| alist.iter().find(|a| &a.key == k).map(|a| a.title.clone()))
                         .unwrap_or_else(|| "new album (type a name)".into());
-                    egui::ComboBox::from_id_source("album_target")
+                    egui::ComboBox::from_id_salt("album_target")
                         .selected_text(chosen)
                         .show_ui(ui, |ui| {
                             ui.selectable_value(&mut self.album_target, None, "new album (type a name)");
@@ -5963,7 +5963,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("sort:").size(11.5).color(INK_SOFT));
                     let names = ["newest", "oldest", "name", "largest"];
-                    egui::ComboBox::from_id_source("grid_sort")
+                    egui::ComboBox::from_id_salt("grid_sort")
                         .selected_text(names[self.grid_sort as usize])
                         .show_ui(ui, |ui| {
                             for (i, n) in names.iter().enumerate() {
@@ -6051,7 +6051,7 @@ impl App {
                             });
                             ui.horizontal(|ui| {
                                 ui.label("sort:");
-                                egui::ComboBox::from_id_source("album_sort")
+                                egui::ComboBox::from_id_salt("album_sort")
                                     .selected_text(["name A–Z", "name Z–A", "most items"][self.album_sort as usize])
                                     .show_ui(ui, |ui| {
                                         if ui.selectable_value(&mut self.album_sort, 0, "name").clicked() {
@@ -6183,7 +6183,7 @@ impl App {
                                 .map(|s| s.years.iter().map(|(y, _, _)| *y).collect())
                                 .unwrap_or_default();
                             years.sort_by(|a, b| b.cmp(a));
-                            egui::ComboBox::from_id_source("hog_year")
+                            egui::ComboBox::from_id_salt("hog_year")
                                 .selected_text(
                                     self.hog_year
                                         .map(|y| y.to_string())
@@ -8909,7 +8909,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             .order(egui::Order::Foreground)
             .fixed_pos(screen.left_top())
             .show(ctx, |ui| {
-                ui.allocate_ui_at_rect(screen, |ui| {
+                ui.allocate_new_ui(egui::UiBuilder::new().max_rect(screen), |ui| {
                     ui.set_clip_rect(screen);
                     ui.painter()
                         .rect_filled(screen, 0.0, Color32::from_rgb(0x1c, 0x18, 0x14));
@@ -8953,7 +8953,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                         shown
                     };
                     let is_vid = item.is_video || is_video_file(&shown);
-                    ui.allocate_ui_at_rect(top, |ui| {
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(top), |ui| {
                         ui.set_clip_rect(top);
                         if is_vid && !chrome_awake {
                             return;
@@ -8997,7 +8997,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                         });
                     });
                     // ---- center: the photo, fit at zoom 1, scroll to pan when zoomed
-                    ui.allocate_ui_at_rect(mid, |ui| {
+                    ui.allocate_new_ui(egui::UiBuilder::new().max_rect(mid), |ui| {
                         ui.set_clip_rect(mid);
                         if vid_here {
                             // VLC-style: the controls get their own strip, never
@@ -9137,7 +9137,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                             Pos2::new((screen.right() - 300.0).max(screen.left()), top.bottom()),
                             Pos2::new(screen.right(), bottom.top()),
                         );
-                        ui.allocate_ui_at_rect(info_rect, |ui| {
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(info_rect), |ui| {
                             ui.set_clip_rect(info_rect);
                             ui.painter().rect_filled(info_rect, 0.0, Color32::from_black_alpha(210));
                             egui::ScrollArea::vertical().show(ui, |ui| {
@@ -9255,7 +9255,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                     // ---- bottom: one action row for photos, full width. A
                     // video skips it entirely, so its picture is taller.
                     if bottom_h > 0.0 {
-                        ui.allocate_ui_at_rect(bottom, |ui| {
+                        ui.allocate_new_ui(egui::UiBuilder::new().max_rect(bottom), |ui| {
                             ui.set_clip_rect(bottom);
                             ui.painter()
                                 .rect_filled(bottom, 0.0, Color32::from_rgb(0x16, 0x13, 0x10));
@@ -9711,7 +9711,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                     if jars.is_empty() {
                         ui.label("(no profile found yet — rescan)");
                     } else {
-                        egui::ComboBox::from_id_source("add jar")
+                        egui::ComboBox::from_id_salt("add jar")
                             .selected_text(truncate(&self.add_jar, 18))
                             .show_ui(ui, |ui| {
                                 for j in &jars {
