@@ -29,6 +29,7 @@ jobs:
           cp companion/gcookies.py companion/fifecookies.py pkg/
           cp gphotos.desktop pkg/
           cp -r icons pkg/
+          cp INSTALL.md pkg/README.md
           tar -czf gphotos-linux-x86_64.tar.gz -C pkg .
       - name: Publish release
         env:
