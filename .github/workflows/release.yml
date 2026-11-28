@@ -1,0 +1,32 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  linux-binary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install ALSA headers for cpal
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Build
+        run: cargo build --release
+      - name: Package
+        run: |
+          mkdir -p pkg
+          cp target/release/gphotos pkg/
+          cp companion/gcookies.py companion/fifecookies.py pkg/
+          cp gphotos.desktop pkg/
+          cp -r icons pkg/
+          tar -czf gphotos-linux-x86_64.tar.gz -C pkg .
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" gphotos-linux-x86_64.tar.gz --generate-notes

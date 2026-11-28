@@ -71,8 +71,9 @@ source from GitHub.
 
 Need a custom location or a system-wide install? See [INSTALL.md](INSTALL.md).
 On Windows or macOS, where automatic cookie decryption is unavailable, see
-[docs/WINDOWS-SIGNIN.md](docs/WINDOWS-SIGNIN.md). There is no prebuilt package
-yet; building from source is currently the only path.
+[docs/WINDOWS-SIGNIN.md](docs/WINDOWS-SIGNIN.md). Tagged `v*` releases attach a
+Linux x86-64 tarball (binary, cookie helpers, desktop entry and icon); until a
+tag is pushed, building from source is the only path.
 
 ## What you can do
 
