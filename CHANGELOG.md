@@ -14,6 +14,7 @@
 - Informational Windows and macOS compile checks in CI (both passing).
 - GitHub issue and pull request templates, code of conduct; repository description
   and topics.
+- README rebuilt as a landing page with the app's native animated logo as its hero.
 
 ### Fixed
 - Agent CLI now recovers automatically from a stale cached session token instead
