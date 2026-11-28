@@ -25,3 +25,25 @@ jobs:
         run: python3 -m unittest discover -s companion/tests
       - name: Check installer syntax
         run: bash -n install.sh
+
+  # Informational: no maintainer on these platforms yet, so a failure is
+  # reported but does not block the green Linux build.
+  build-windows:
+    runs-on: windows-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
+
+  build-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release
