@@ -129,6 +129,12 @@ fn hydrate_tokens(s: &mut Session, html: &str) {
 fn revalidate_cached(cached: Option<Session>, html: Option<String>) -> Option<Session> {
     let mut s = cached?;
     let Some(html) = html else { return Some(s) };
+    // An empty page means the revalidation fetch failed. Keeping the cached
+    // session here leaves its `at` token stale and every RPC answers [7].
+    // Dropping it makes capture_identity do a full fresh capture instead.
+    if html.trim().is_empty() {
+        return None;
+    }
     if is_signed_out(&html) {
         return None;
     }

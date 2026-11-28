@@ -17,7 +17,8 @@
 
 ### Fixed
 - Agent CLI now recovers automatically from a stale cached session token instead
-  of reporting an empty library.
+  of reporting an empty library. The same stale-token failure no longer breaks
+  the desktop UI: an empty revalidation page now forces a fresh capture.
 - Uploads stage for review first; nothing uploads until **Start upload**.
 - Failed thumbnail fetches retry after a cooldown; visible-tile texture budget raised.
 - Documentation: corrected binary name, test counts, `GPHOTOS_ROOT` default and
