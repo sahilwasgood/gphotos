@@ -313,6 +313,18 @@ fn run_uploader(
     run_cmd(&mut c)
 }
 
+// `creds list` prints one email per line, the active one starred. Browsing
+// login (browser cookies) and upload login (this list) are separate systems:
+// an account can be signed in for browsing yet missing here, which is why
+// uploads failed for users who only did the normal app sign-in.
+fn creds_list_contains(out: &str, email: &str) -> bool {
+    !email.is_empty()
+        && out
+            .lines()
+            .map(|l| l.trim().trim_start_matches('*').trim())
+            .any(|l| l == email)
+}
+
 fn picked_files(pick: Option<Vec<PathBuf>>) -> Vec<String> {
     pick.unwrap_or_default()
         .into_iter()
@@ -4826,6 +4838,21 @@ impl App {
             return false;
         }
         self.try_spawn_action(move |tx| {
+            // Browsing sign-in does not create an upload credential. If this
+            // account has none, say exactly what to do instead of a raw error.
+            let (listed_ok, list_out) =
+                run_cmd(Command::new(&bin).arg("creds").arg("list"));
+            if listed_ok && !creds_list_contains(&list_out, &account) && !account.is_empty() {
+                let _ = tx.send(Msg::Toast {
+                    msg: format!(
+                        "No upload login for {} yet — open Sync robot and press \
+                         \"Open browser & sign me in automatically\" once for this account",
+                        truncate(&account, 40)
+                    ),
+                    is_error: true,
+                });
+                return;
+            }
             let (ok, out) = run_uploader(&bin, &files, &mode, &account);
             let msg = if ok {
                 format!("uploaded {} file(s) · {}", files.len(), match mode.as_str() {
@@ -13161,6 +13188,15 @@ mod upload_tests {
         let out = "{\n  \"results\": [{\"error\": \"commit failed: media key is empty\"}]\n}";
         assert_eq!(upload_failure_detail(out), "commit failed: media key is empty");
         assert_eq!(upload_failure_detail("plain failure\n}"), "plain failure");
+    }
+
+    #[test]
+    fn creds_list_contains_matches_starred_and_plain_lines() {
+        let out = "Credentials:\n  * me@example.com\n  other@example.com\n";
+        assert!(creds_list_contains(out, "me@example.com"));
+        assert!(creds_list_contains(out, "other@example.com"));
+        assert!(!creds_list_contains(out, "missing@example.com"));
+        assert!(!creds_list_contains(out, ""));
     }
 
     #[cfg(unix)]
