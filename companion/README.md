@@ -28,8 +28,11 @@ The remaining companion files come from the upstream
 
 - `google-unlimited.sh` — background watch/upload script (needed for automatic
   upload; browsing and management in this app work without it).
-- `gotohp-cli_amd64` — uploader binary used only by the "make free" workflow.
-  Point `GPHOTOS_GOTOHP` at it if you put it somewhere else.
+- `gotohp-cli_amd64` — uploader binary used by the Uploads card and the
+  "make free" workflow. `install.sh` copies it when a local GoogleUnlimited
+  checkout provides one; otherwise copy it into `GPHOTOS_ROOT` yourself or point
+  `GPHOTOS_GOTOHP` at it. Without it, browsing works but uploads fail with a
+  "uploader was not found" message.
 
 Copy those from your GoogleUnlimited checkout into `GPHOTOS_ROOT` too if you
 need those workflows. The app itself builds and runs with Cargo alone.

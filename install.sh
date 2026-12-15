@@ -26,6 +26,20 @@ cargo build --release
 install -Dm755 target/release/gphotos "${PREFIX}/bin/gphotos"
 mkdir -p "${DATA}"
 install -m644 companion/gcookies.py companion/fifecookies.py "${DATA}/"
+
+# Optional uploader (needed for uploads and "make free"). Copy it when a local
+# checkout provides one; otherwise warn instead of pretending upload will work.
+UPLOADER_SRC=""
+for cand in "${GPHOTOS_GOTOHP:-}" "$PWD/gotohp-cli_amd64" "$HOME/GoogleUnlimited/gotohp-cli_amd64"; do
+  if [ -n "$cand" ] && [ -f "$cand" ]; then UPLOADER_SRC="$cand"; break; fi
+done
+if [ -n "$UPLOADER_SRC" ] && [ ! "$UPLOADER_SRC" -ef "${DATA}/gotohp-cli_amd64" ]; then
+  install -m755 "$UPLOADER_SRC" "${DATA}/gotohp-cli_amd64"
+elif [ -n "$UPLOADER_SRC" ]; then
+  echo "uploader already in place: ${DATA}/gotohp-cli_amd64"
+else
+  echo "note: uploader gotohp-cli_amd64 not found — uploads need it (see companion/README.md)"
+fi
 install -Dm644 gphotos.desktop "${PREFIX}/share/applications/gphotos.desktop"
 install -Dm644 icons/hicolor/256x256/apps/gphotos.png \
   "${PREFIX}/share/icons/hicolor/256x256/apps/gphotos.png"

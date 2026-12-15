@@ -118,7 +118,7 @@ Full list in [LIMITATIONS.md](LIMITATIONS.md).
 ### Configuration
 
 `GPHOTOS_ROOT` overrides the data directory (default `~/.local/share/gphotos-app`);
-`GPHOTOS_GOTOHP` points at the optional uploader used by "make free". The Python
+`GPHOTOS_GOTOHP` points at the optional uploader used by uploads and "make free". The Python
 helpers are documented in [companion/README.md](companion/README.md).
 
 ### Tests

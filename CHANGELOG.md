@@ -28,6 +28,10 @@
   installed command in examples.
 - "Log out of ALL accounts" now runs immediately; its flag was checked earlier
   in the same frame and never took effect.
+- Uploads no longer vanish silently: the staged queue survives a busy or
+  missing-uploader start, uploads use the app-selected account, failures show
+  the real uploader error, and the grid refreshes after a successful upload.
+  `install.sh` also copies a locally available `gotohp-cli_amd64`.
 
 ### Changed
 - README rewritten to lead with installation and first run.

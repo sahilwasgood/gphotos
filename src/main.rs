@@ -234,6 +234,85 @@ fn dropped_file_paths(files: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf>
     files.into_iter().filter(|p| p.is_file()).collect()
 }
 
+// Arguments for the external gotohp uploader. Pure so the invocation can be
+// tested without a GUI or a real upload.
+fn upload_args(files: &[std::path::PathBuf], mode: &str, account: &str) -> Vec<String> {
+    let mut args = vec!["upload".to_string()];
+    args.extend(files.iter().map(|p| p.to_string_lossy().into_owned()));
+    args.push("--no-tui".to_string());
+    args.push("-l".to_string());
+    args.push("warn".to_string());
+    match mode {
+        "saver" => args.push("--saver".to_string()),
+        "quota" => args.push("--use-quota".to_string()),
+        _ => {}
+    }
+    if !account.is_empty() {
+        args.push("--account".to_string());
+        args.push(account.to_string());
+    }
+    args
+}
+
+// Why an upload cannot start right now, in words for the popup. Pure so the
+// busy/missing-helper cases are testable without a GUI.
+fn upload_block_reason(
+    bin: &std::path::Path,
+    busy: bool,
+    queue_empty: bool,
+) -> Option<&'static str> {
+    if queue_empty {
+        Some("No files are staged to upload.")
+    } else if busy {
+        Some(
+            "Another action is still running on this computer — wait for it to finish, \
+             then press Start again.",
+        )
+    } else if !bin.is_file() {
+        Some(
+            "The uploader was not found — put gotohp-cli_amd64 in the app data folder \
+             (see README), or point GPHOTOS_GOTOHP at it.",
+        )
+    } else {
+        None
+    }
+}
+
+// The uploader prints a JSON summary; its last line is just "}", which makes
+// a useless toast. Pull the real error out when we can.
+fn upload_failure_detail(out: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(out.trim()) {
+        if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
+            return e.to_string();
+        }
+        if let Some(e) = v
+            .get("results")
+            .and_then(|r| r.as_array())
+            .and_then(|a| a.first())
+            .and_then(|r| r.get("error"))
+            .and_then(|e| e.as_str())
+        {
+            return e.to_string();
+        }
+    }
+    out.lines()
+        .map(|l| l.trim())
+        .find(|l| !l.is_empty() && !matches!(*l, "{" | "}" | "[" | "]"))
+        .unwrap_or("uploader said no")
+        .to_string()
+}
+
+fn run_uploader(
+    bin: &str,
+    files: &[std::path::PathBuf],
+    mode: &str,
+    account: &str,
+) -> (bool, String) {
+    let mut c = Command::new(bin);
+    c.args(upload_args(files, mode, account));
+    run_cmd(&mut c)
+}
+
 fn picked_files(pick: Option<Vec<PathBuf>>) -> Vec<String> {
     pick.unwrap_or_default()
         .into_iter()
@@ -1259,8 +1338,14 @@ impl App {
     }
 
     fn spawn_action<F: FnOnce(mpsc::Sender<Msg>) + Send + 'static>(&self, f: F) {
+        let _ = self.try_spawn_action(f);
+    }
+
+    // Like spawn_action, but reports whether the action actually started so
+    // callers that staged work (uploads) never clear their queue on a drop.
+    fn try_spawn_action<F: FnOnce(mpsc::Sender<Msg>) + Send + 'static>(&self, f: F) -> bool {
         if self.busy.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         self.busy.store(true, Ordering::Relaxed);
         let dirty = self.snap_dirty.clone();
@@ -1271,6 +1356,7 @@ impl App {
             dirty.store(true, Ordering::Relaxed);
             busy.store(false, Ordering::Relaxed);
         });
+        true
     }
 
     fn watcher_action(&self, action: &'static str) {
@@ -4684,10 +4770,20 @@ impl App {
                     _ => "free endpoint (no storage used, original quality)",
                 };
                 ui.label(egui::RichText::new(format!("Upload mode: {cost}")).size(12.5));
+                if self.busy.load(Ordering::Relaxed) {
+                    ui.label(
+                        egui::RichText::new(
+                            "Another action is still running on this computer — \
+                             wait for it to finish, then press Start again.",
+                        )
+                        .size(12.5)
+                        .color(RED),
+                    );
+                }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     start = ui.add_enabled(
-                        !self.upload_queue.is_empty(),
+                        !self.upload_queue.is_empty() && !self.busy.load(Ordering::Relaxed),
                         egui::Button::new(egui::RichText::new("Start upload").size(14.0).strong())
                     ).clicked();
                     cancel = ui.button("Cancel").clicked();
@@ -4700,38 +4796,51 @@ impl App {
         if !open {
             self.upload_popup = false;
         }
-        if start && !self.upload_queue.is_empty() {
-            self.start_upload();
+        if start && !self.upload_queue.is_empty() && self.start_upload() {
             self.upload_queue.clear();
             self.upload_popup = false;
         }
     }
 
-    // actually run the uploader on the staged files
-    fn start_upload(&self) {
+    // actually run the uploader on the staged files; false means the popup
+    // must stay open with the queue intact (busy action, missing helper)
+    fn start_upload(&self) -> bool {
         let files = self.upload_queue.clone();
         let mode = self.upload_mode.clone();
+        let account = self
+            .selected
+            .as_ref()
+            .map(|(_, email)| email.clone())
+            .unwrap_or_default();
         let bin = std::env::var("GPHOTOS_GOTOHP")
             .unwrap_or_else(|_| gotohp_bin().to_string_lossy().into_owned());
-        self.spawn_action(move |tx| {
-            let mut c = Command::new(&bin);
-            c.arg("upload").args(&files).arg("--no-tui").arg("-l").arg("warn");
-            match mode.as_str() {
-                "saver" => { c.arg("--saver"); }
-                "quota" => { c.arg("--use-quota"); }
-                _ => {}
-            }
-            let (ok, out) = run_cmd(&mut c);
+        if let Some(reason) = upload_block_reason(
+            std::path::Path::new(&bin),
+            self.busy.load(Ordering::Relaxed),
+            files.is_empty(),
+        ) {
+            let _ = self.tx.send(Msg::Toast {
+                msg: reason.to_string(),
+                is_error: true,
+            });
+            return false;
+        }
+        self.try_spawn_action(move |tx| {
+            let (ok, out) = run_uploader(&bin, &files, &mode, &account);
             let msg = if ok {
                 format!("uploaded {} file(s) · {}", files.len(), match mode.as_str() {
                     "saver" => "storage saver", "quota" => "counts against storage",
                     _ => "no storage used",
                 })
             } else {
-                format!("upload failed: {}", truncate(out.lines().last().unwrap_or("uploader said no"), 120))
+                format!("upload failed: {}", truncate(&upload_failure_detail(&out), 120))
             };
             let _ = tx.send(Msg::Toast { msg, is_error: !ok });
-        });
+            if ok {
+                // show the new items instead of leaving a stale grid
+                let _ = tx.send(Msg::RefreshLib);
+            }
+        })
     }
 
     fn cache_card(&mut self, ui: &mut egui::Ui) {
@@ -13006,5 +13115,83 @@ mod upload_tests {
         let got = dropped_file_paths(vec![file.clone(), temp.clone()]);
         assert_eq!(got, vec![file], "directory dropped alongside a file must be ignored");
         let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    #[test]
+    fn upload_args_include_mode_and_selected_account() {
+        let files = vec![std::path::PathBuf::from("/tmp/a photo.jpg")];
+        let args = upload_args(&files, "quota", "me@example.com");
+        assert_eq!(
+            args,
+            vec![
+                "upload",
+                "/tmp/a photo.jpg",
+                "--no-tui",
+                "-l",
+                "warn",
+                "--use-quota",
+                "--account",
+                "me@example.com",
+            ]
+        );
+        let free = upload_args(&files, "free", "");
+        assert!(!free.iter().any(|a| a == "--account"));
+        assert!(!free.iter().any(|a| a == "--saver" || a == "--use-quota"));
+    }
+
+    #[test]
+    fn upload_block_reason_covers_busy_missing_and_empty() {
+        let dir = std::env::temp_dir().join("gphotos-upload-block-test");
+        let _ = std::fs::create_dir_all(&dir);
+        let bin = dir.join("gotohp-cli_amd64");
+        let _ = std::fs::write(&bin, b"x");
+        assert!(upload_block_reason(&bin, false, false).is_none());
+        assert!(upload_block_reason(&bin, true, false).unwrap().contains("still running"));
+        assert!(upload_block_reason(&dir.join("missing"), false, false)
+            .unwrap()
+            .contains("uploader"));
+        assert!(upload_block_reason(&bin, false, true)
+            .unwrap()
+            .contains("No files"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn upload_failure_detail_extracts_json_error_not_brace() {
+        let out = "{\n  \"results\": [{\"error\": \"commit failed: media key is empty\"}]\n}";
+        assert_eq!(upload_failure_detail(out), "commit failed: media key is empty");
+        assert_eq!(upload_failure_detail("plain failure\n}"), "plain failure");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_uploader_passes_args_to_binary() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("gphotos-upload-run-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let script = dir.join("fake-gotohp");
+        let log = dir.join("args.txt");
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\n echo '{{\"succeeded\":1}}'\n", log.display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let file = dir.join("photo.jpg");
+        std::fs::write(&file, b"x").unwrap();
+        let (ok, _out) = run_uploader(
+            &script.to_string_lossy(),
+            &[file.clone()],
+            "saver",
+            "me@example.com",
+        );
+        assert!(ok);
+        let got = std::fs::read_to_string(&log).unwrap();
+        assert!(got.contains("upload"));
+        assert!(got.contains("--saver"));
+        assert!(got.contains("--account"));
+        assert!(got.contains("me@example.com"));
+        assert!(got.contains(file.to_string_lossy().as_ref()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
