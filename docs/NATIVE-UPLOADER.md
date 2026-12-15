@@ -35,8 +35,12 @@ criteria below pass.
   `src/uploader.rs`; wired behind the existing popup (external gotohp remains
   via `GPHOTOS_UPLOAD_EXTERNAL=1`) and the `--native-upload` diagnostic CLI.
 - Live-proven on this machine: one PNG and one MP4 uploaded natively in free
-  mode (test items then trashed). Saver/quota modes and GUI click-through via
-  Xvfb are still pending before merge.
+  mode (test items then trashed). Saver mode live-proven via photodrop.
+- GUI click-through proven on Xvfb (virtual display): staged-popup Start and
+  Sign-in-for-uploads buttons both exercised with xdotool (fake uploader +
+  browser shim assertions). No live-screen disturbance.
+- The standalone engine now lives in the private `sahilwasgood/photodrop`
+  repo (full gotohp CLI parity + Live Photos); this branch's module mirrors it.
 
 ## Merge criteria (all required)
 

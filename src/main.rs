@@ -942,6 +942,7 @@ struct App {
     // uploaded until the user presses Start in the popup
     upload_queue: Vec<std::path::PathBuf>,
     upload_popup: bool,
+    stage_hook_done: bool,
     // where a storage job runs: this computer, or the signed-in Colab account
     engine: String,
     // play videos with sound instead of muted
@@ -1212,6 +1213,7 @@ impl App {
             },
             upload_queue: Vec::new(),
             upload_popup: false,
+            stage_hook_done: false,
             upload_mode: {
                 let m = setting("upload_mode", "free");
                 if m == "saver" || m == "quota" { m } else { "free".into() }
@@ -3194,6 +3196,20 @@ impl eframe::App for App {
         // test hook: GPHOTOS_PAGE=settings boots straight into a page
         if let Ok(p) = std::env::var("GPHOTOS_PAGE") {
             *self.page.lock().unwrap() = p;
+        }
+        // test hook (one-shot): GPHOTOS_STAGEUPLOAD=/path/a.jpg:/path/b.mp4
+        // stages files into the upload popup without a real drag-and-drop
+        if !self.stage_hook_done {
+            if let Ok(spec) = std::env::var("GPHOTOS_STAGEUPLOAD") {
+                self.stage_hook_done = true;
+                let staged = dropped_file_paths(
+                    spec.split(':').filter(|s| !s.is_empty()).map(std::path::PathBuf::from).collect(),
+                );
+                if !staged.is_empty() {
+                    self.upload_queue.extend(staged);
+                    self.upload_popup = true;
+                }
+            }
         }
         // test hook: GPHOTOS_STARTVIEW=<view> boots into a view for screenshots
         if let Ok(v) = std::env::var("GPHOTOS_STARTVIEW") {
