@@ -4751,6 +4751,7 @@ impl App {
         let mut open = true;
         let mut start = false;
         let mut cancel = false;
+        let mut signin = false;
         egui::Window::new("Upload files")
             .collapsible(false)
             .resizable(true)
@@ -4800,6 +4801,23 @@ impl App {
                     ).clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
+                if self.selected.is_some() {
+                    ui.add_space(6.0);
+                    ui.label(
+                        egui::RichText::new(
+                            "Uploads need their own one-time Google sign-in, separate from browsing. \
+                             Staged files stay queued while it runs.",
+                        )
+                        .size(12.0)
+                        .color(INK_SOFT),
+                    );
+                    signin = ui
+                        .add_enabled(
+                            !self.busy.load(Ordering::Relaxed),
+                            egui::Button::new("Sign in for uploads…"),
+                        )
+                        .clicked();
+                }
             });
         if cancel {
             self.upload_queue.clear();
@@ -4807,6 +4825,11 @@ impl App {
         }
         if !open {
             self.upload_popup = false;
+        }
+        if signin {
+            // opens Google's device sign-in page; the popup (and queue) stay
+            // open behind it, and the captured token revives the session too
+            self.signin_auto();
         }
         if start && !self.upload_queue.is_empty() && self.start_upload() {
             self.upload_queue.clear();
