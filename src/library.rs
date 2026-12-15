@@ -75,7 +75,7 @@ fn ensure_legacy_archived() {
     });
 }
 
-fn write_secret(path: &std::path::Path, body: &str) -> bool {
+pub fn write_secret(path: &std::path::Path, body: &str) -> bool {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -978,6 +978,38 @@ fn http(method: &str, url: &str, cookie: &str, body: &str, origin: &str) -> Opti
     cmd.arg("-s")
         .arg("--max-time")
         .arg("30")
+        .arg("-K")
+        .arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut inp) = child.stdin.take() {
+        use std::io::Write;
+        let _ = inp.write_all(cfg.as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    if out.status.success() {
+        Some(String::from_utf8_lossy(&out.stdout).to_string())
+    } else {
+        None
+    }
+}
+
+// Form POST with caller-supplied headers and no Cookie header, config via
+// stdin like http() so header values never enter argv. Used by the native
+// uploader's GoogleAuth exchange/refresh calls.
+pub fn http_post_form(url: &str, body: &str, headers: &[(&str, &str)]) -> Option<String> {
+    let mut cfg = format!("url = {}\nrequest = POST\n", curl_quote(url));
+    for (k, v) in headers {
+        cfg.push_str(&format!("header = {}\n", curl_quote(&format!("{k}: {v}"))));
+    }
+    cfg.push_str(&format!("data = {}\n", curl_quote(body)));
+    let mut cmd = std::process::Command::new("curl");
+    cmd.arg("-s")
+        .arg("--max-time")
+        .arg("30")
+        .arg("--compressed")
         .arg("-K")
         .arg("-")
         .stdin(std::process::Stdio::piped())

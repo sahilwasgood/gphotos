@@ -15,6 +15,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
 mod library;
 mod agent;
+mod uploader;
 
 // Portable paths. GPHOTOS_ROOT overrides the data root; config and cache follow
 // the OS via `dirs` (XDG on Linux, known folders on Windows/macOS).
@@ -2407,58 +2408,24 @@ impl App {
 
     fn add_creds(&self, token: String) {
         self.spawn_action(move |tx| {
-            use std::io::Write;
-            use std::process::Stdio;
-            let mut child = match Command::new(gotohp_bin())
-                .arg("creds")
-                .arg("add")
-                .arg("-")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-            {
-                Ok(c) => c,
-                Err(e) => {
-                    let _ = tx.send(Msg::Toast { msg: e.to_string(), is_error: true });
-                    return;
-                }
-            };
-            if let Some(mut stdin) = child.stdin.take() {
-                let _ = stdin.write_all(token.trim().as_bytes());
-                let _ = stdin.write_all(b"\n");
-            }
-            let out = child.wait_with_output();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = fs::set_permissions(
-                    app_root().join("gotohp.config"),
-                    fs::Permissions::from_mode(0o600),
-                );
-            }
-            let (ok, msg) = match out {
-                Ok(o) => {
-                    let text = format!(
-                        "{}{}",
-                        String::from_utf8_lossy(&o.stdout),
-                        String::from_utf8_lossy(&o.stderr)
-                    );
-                    (
-                        o.status.success() && !text.to_lowercase().contains("error"),
-                        text,
-                    )
-                }
-                Err(e) => (false, e.to_string()),
-            };
-            let _ = tx.send(Msg::Toast {
-                msg: if ok {
-                    "connected!".into()
-                } else {
-                    msg
-                },
-                is_error: !ok,
+            // Native exchange (branch): oauth_token -> master credential.
+            // A bearer refresh proves the credential works before saving,
+            // mirroring gotohp's validate-before-save step.
+            let result = uploader::exchange_oauth_token(&token).and_then(|cred| {
+                uploader::refresh_bearer(&cred).map(|_| cred)
             });
+            let (ok, msg) = match result {
+                Ok(cred) => {
+                    let saved = uploader::upsert_store_at(&uploader::store_path(), cred);
+                    if saved {
+                        (true, "connected!".to_string())
+                    } else {
+                        (false, "could not save your upload login".to_string())
+                    }
+                }
+                Err(e) => (false, truncate(&e, 180)),
+            };
+            let _ = tx.send(Msg::Toast { msg, is_error: !ok });
         });
     }
 
@@ -4849,11 +4816,28 @@ impl App {
             .unwrap_or_default();
         let bin = std::env::var("GPHOTOS_GOTOHP")
             .unwrap_or_else(|_| gotohp_bin().to_string_lossy().into_owned());
-        if let Some(reason) = upload_block_reason(
-            std::path::Path::new(&bin),
-            self.busy.load(Ordering::Relaxed),
-            files.is_empty(),
-        ) {
+        // Native uploader is the branch default; the external gotohp binary
+        // remains available behind GPHOTOS_UPLOAD_EXTERNAL=1 for comparison.
+        let external = std::env::var("GPHOTOS_UPLOAD_EXTERNAL")
+            .map(|v| v == "1")
+            .unwrap_or(false);
+        let blocked = if external {
+            upload_block_reason(
+                std::path::Path::new(&bin),
+                self.busy.load(Ordering::Relaxed),
+                files.is_empty(),
+            )
+        } else if files.is_empty() {
+            Some("No files are staged to upload.")
+        } else if self.busy.load(Ordering::Relaxed) {
+            Some(
+                "Another action is still running on this computer — wait for it to finish, \
+                 then press Start again.",
+            )
+        } else {
+            None
+        };
+        if let Some(reason) = blocked {
             let _ = self.tx.send(Msg::Toast {
                 msg: reason.to_string(),
                 is_error: true,
@@ -4863,20 +4847,39 @@ impl App {
         self.try_spawn_action(move |tx| {
             // Browsing sign-in does not create an upload credential. If this
             // account has none, say exactly what to do instead of a raw error.
-            let (listed_ok, list_out) =
-                run_cmd(Command::new(&bin).arg("creds").arg("list"));
-            if listed_ok && !creds_list_contains(&list_out, &account) && !account.is_empty() {
-                let _ = tx.send(Msg::Toast {
-                    msg: format!(
-                        "No upload login for {} yet — open Sync robot and press \
-                         \"Open browser & sign me in automatically\" once for this account",
-                        truncate(&account, 40)
-                    ),
-                    is_error: true,
-                });
-                return;
+            if external {
+                let (listed_ok, list_out) =
+                    run_cmd(Command::new(&bin).arg("creds").arg("list"));
+                if listed_ok && !creds_list_contains(&list_out, &account) && !account.is_empty() {
+                    let _ = tx.send(Msg::Toast {
+                        msg: format!(
+                            "No upload login for {} yet — open Sync robot and press \
+                             \"Open browser & sign me in automatically\" once for this account",
+                            truncate(&account, 40)
+                        ),
+                        is_error: true,
+                    });
+                    return;
+                }
+            } else {
+                let (creds, selected) = uploader::load_store();
+                if uploader::find_credential(&creds, &account, &selected).is_none() {
+                    let _ = tx.send(Msg::Toast {
+                        msg: format!(
+                            "No upload login for {} yet — press \"Sign in for uploads\" below, \
+                             then Start again",
+                            truncate(&account, 40)
+                        ),
+                        is_error: true,
+                    });
+                    return;
+                }
             }
-            let (ok, out) = run_uploader(&bin, &files, &mode, &account);
+            let (ok, out) = if external {
+                run_uploader(&bin, &files, &mode, &account)
+            } else {
+                uploader::upload_files_native(&files, &mode, &account)
+            };
             let msg = if ok {
                 format!("uploaded {} file(s) · {}", files.len(), match mode.as_str() {
                     "saver" => "storage saver", "quota" => "counts against storage",
@@ -12228,6 +12231,22 @@ fn main() -> eframe::Result<()> {
     // --agent <command>: machine-readable JSON-lines for AI agents
     if let Some(code) = agent::run(&argv) {
         std::process::exit(code);
+    }
+    // --native-upload <file>...: branch diagnostic, uploads without the GUI
+    // using the native Rust uploader and the app-selected account.
+    if let Some(pos) = argv.iter().position(|a| a == "--native-upload") {
+        let files: Vec<PathBuf> = argv[pos + 1..]
+            .iter()
+            .filter(|a| !a.starts_with('-'))
+            .map(PathBuf::from)
+            .collect();
+        let (ok, out) = uploader::upload_files_native(
+            &files,
+            &setting("upload_mode", "free"),
+            &setting("selected_email", ""),
+        );
+        println!("{out}");
+        std::process::exit(if ok { 0 } else { 1 });
     }
     // --import-cookies <file>: headless Windows-ABE import. Prints only a count
     // on success; a rejected file never exposes its contents in output/logs.

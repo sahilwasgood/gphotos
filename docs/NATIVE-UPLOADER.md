@@ -28,6 +28,16 @@ criteria below pass.
 4. Wire into the existing upload popup (account arg, mode flags, refresh).
 5. Background GUI tests (virtual display or in-app hooks; never the live screen).
 
+## Status (2026-12-15)
+
+- Native auth exchange/refresh, credential JSON store with gotohp.config
+  migration, HashCheck dedup, Scotty PUT and protobuf commit implemented in
+  `src/uploader.rs`; wired behind the existing popup (external gotohp remains
+  via `GPHOTOS_UPLOAD_EXTERNAL=1`) and the `--native-upload` diagnostic CLI.
+- Live-proven on this machine: one PNG and one MP4 uploaded natively in free
+  mode (test items then trashed). Saver/quota modes and GUI click-through via
+  Xvfb are still pending before merge.
+
 ## Merge criteria (all required)
 
 - `cargo test` + companion tests green; release build clean.
