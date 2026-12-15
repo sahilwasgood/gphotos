@@ -551,7 +551,22 @@ pub fn refresh_body(raw: &str) -> String {
 pub fn parse_bearer(text: &str) -> Result<(String, i64), String> {
     let pairs = parse_kv_response(text);
     if let Some(e) = kv_get(&pairs, "Error") {
-        return Err(format!("auth rejected: {e}"));
+        return Err(match e {
+            "BadAuthentication" => {
+                "upload credential rejected — sign in for uploads again".into()
+            }
+            "ChallengeRequired" => {
+                "Google challenged this sign-in — re-capture your upload login".into()
+            }
+            other => format!("auth rejected: {other}"),
+        });
+    }
+    if kv_get(&pairs, "TokenEncrypted") == Some("1") {
+        return Err(
+            "Google returned an encrypted auth token (TokenEncrypted) — this credential \
+             needs token-binding, which is not ported yet; sign in again or use gotohp"
+                .into(),
+        );
     }
     let auth = kv_get(&pairs, "Auth")
         .filter(|v| !v.is_empty())
@@ -616,6 +631,12 @@ pub fn exchange_oauth_token(token: &str) -> Result<Credential, String> {
 }
 
 pub fn refresh_bearer(cred: &Credential) -> Result<(String, i64), String> {
+    if cred.raw.contains("token_binding_alias") {
+        return Err(
+            "this credential uses token-binding (ADB-imported), which is not ported              yet — sign in for uploads again to get a fresh credential"
+                .into(),
+        );
+    }
     let body = refresh_body(&cred.raw);
     let ua = "GoogleAuth/1.4 (Pixel XL PQ2A.190205.001); gzip";
     let text = crate::library::http_post_form(
@@ -742,7 +763,6 @@ pub fn find_credential<'a>(creds: &'a [Credential], account: &str, selected: &Op
         .iter()
         .rev()
         .find(|c| !sel.is_empty() && c.email.eq_ignore_ascii_case(sel))
-        .or_else(|| creds.last())
 }
 
 // ---------- HTTP via curl (config on stdin, temp header/body files) ----------
@@ -882,6 +902,15 @@ fn now_secs() -> i64 {
 fn sleep_backoff(attempt: u32) {
     let secs = (1u64 << attempt.min(5)).min(30);
     std::thread::sleep(Duration::from_secs(secs));
+}
+
+fn retry_sleep(resp: &HttpResp, attempt: u32) {
+    let floor = (1u64 << attempt.min(5)).min(30);
+    let ra = header_get(resp, "retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(0)
+        .min(300);
+    std::thread::sleep(Duration::from_secs(floor.max(ra)));
 }
 
 fn photos_headers(auth: &str, lang: &str, extra: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -1052,6 +1081,10 @@ fn upload_one(
             }
             Some(resp) if resp.status == 429 || resp.status >= 500 => {
                 last_err = format!("commit failed (HTTP {})", resp.status);
+                if attempt < 3 {
+                    retry_sleep(&resp, attempt);
+                    continue;
+                }
             }
             Some(resp) => return Err(format!("commit failed (HTTP {})", resp.status)),
             None => last_err = "commit failed (network)".into(),
