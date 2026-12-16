@@ -2587,7 +2587,23 @@ fn set_theme(ctx: &egui::Context) {
         foreground_color: false,
         ..egui::style::ScrollStyle::thin()
     };
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
+    style.spacing.item_spacing = egui::vec2(12.0, 10.0);
+    // Platform-standard affordance (Apple HIG 44pt / Material 48dp targets,
+    // ~40px desktop button height, 16px horizontal padding) applied to the
+    // hand-drawn skin: bigger hit areas everywhere, slightly larger type.
+    style.spacing.button_padding = egui::vec2(16.0, 8.0);
+    style.spacing.interact_size = egui::vec2(40.0, 36.0);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::new(16.0, egui::FontFamily::Proportional));
+    style.text_styles.insert(
+        egui::TextStyle::Button,
+        egui::FontId::new(15.0, egui::FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        egui::TextStyle::Small,
+        egui::FontId::new(13.0, egui::FontFamily::Proportional),
+    );
     ctx.set_style(style);
 }
 
@@ -4719,7 +4735,7 @@ impl App {
                 .add_enabled(
                     uploader_on,
                     egui::Button::new(
-                        egui::RichText::new("upload photos or videos…").size(14.5).strong(),
+                        egui::RichText::new("upload photos or videos…").size(16.0).strong(),
                     ),
                 )
                 .clicked();
@@ -4824,7 +4840,7 @@ impl App {
                 ui.horizontal(|ui| {
                     start = ui.add_enabled(
                         !self.upload_queue.is_empty() && !self.busy.load(Ordering::Relaxed),
-                        egui::Button::new(egui::RichText::new("Start upload").size(14.0).strong())
+                        egui::Button::new(egui::RichText::new("Start upload").size(16.0).strong())
                     ).clicked();
                     cancel = ui.button("Cancel").clicked();
                 });
@@ -5490,13 +5506,13 @@ impl App {
                     "2 · Your library opens right here: photos, videos and albums",
                     "3 · Upload anytime: drag files onto the app, or Settings, then Uploads",
                 ] {
-                    ui.label(egui::RichText::new(step).size(13.5).color(INK_SOFT));
+                    ui.label(egui::RichText::new(step).size(15.0).color(INK_SOFT));
                 }
                 ui.add_space(22.0);
                 ui.horizontal(|ui| { ui.add_space(ui.available_width() / 2.0 - 150.0); });
                 ui.label(egui::RichText::new("sign in to open your library").size(18.0).strong());
                 if linux_sync_available() {
-                    if ui.add_enabled(!self.busy.load(Ordering::Relaxed), egui::Button::new(egui::RichText::new("Open browser & sign me in automatically").size(17.0))).clicked() {
+                    if ui.add_enabled(!self.busy.load(Ordering::Relaxed), egui::Button::new(egui::RichText::new("Open browser & sign me in automatically").size(19.0))).clicked() {
                         self.signin_auto();
                     }
                     ui.label(egui::RichText::new("the page WILL ask you to sign in once (password, or your phone/passkey QR if Google offers it — Google's device-setup flow never trusts an existing login). Do it once: the token is captured by itself and this machine's Google session revives too — library included.").size(12.0).color(INK_SOFT));
