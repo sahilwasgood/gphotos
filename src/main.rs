@@ -5257,7 +5257,7 @@ impl App {
                 {
                     self.signin_auto();
                 }
-                ui.label(egui::RichText::new("opens your browser — the page WILL ask for your password once (it's Google's device-setup flow, it never trusts an existing login). Type it once: the token is captured by itself, and this machine's Google session revives too — library included.").size(12.0).color(INK_SOFT));
+                ui.label(egui::RichText::new("opens your browser — the page WILL ask you to sign in once (password, or your phone/passkey QR if Google offers it — it's Google's device-setup flow, it never trusts an existing login). Do it once: the token is captured by itself, and this machine's Google session revives too — library included.").size(12.0).color(INK_SOFT));
                 ui.collapsing("Manual token paste — sync-robot credential backup only", |ui| {
                     ui.label("Normal accounts: use add/create account in the accounts window — no token needed.");
                     ui.label("1. Open the sign-in page (it will spin forever after I Agree — that is normal)");
@@ -5447,7 +5447,7 @@ impl App {
                     if ui.add_enabled(!self.busy.load(Ordering::Relaxed), egui::Button::new(egui::RichText::new("Open browser & sign me in automatically").size(17.0))).clicked() {
                         self.signin_auto();
                     }
-                    ui.label(egui::RichText::new("the page WILL ask for your password once (Google's device-setup flow never trusts an existing login). Type it once: the token is captured by itself and this machine's Google session revives too — library included.").size(12.0).color(INK_SOFT));
+                    ui.label(egui::RichText::new("the page WILL ask you to sign in once (password, or your phone/passkey QR if Google offers it — Google's device-setup flow never trusts an existing login). Do it once: the token is captured by itself and this machine's Google session revives too — library included.").size(12.0).color(INK_SOFT));
                 }
                 if ui.button("Add or create an account (detect sign-in automatically)").clicked() {
                     self.open_switch();
