@@ -1569,7 +1569,12 @@ impl App {
             .as_ref()
             .map(|(j, _)| j.clone())
             .unwrap_or_default();
-        let browser: Option<std::process::Child> = if let Some((exe, args)) = jar_browser_argv(&jar, URL) {
+        let jar_argv = jar_browser_argv(&jar, URL);
+        // A real browser child that exits means the user closed it (cancel);
+        // an xdg-open handoff child exits immediately by design, so only the
+        // direct-launch path treats child-exit as cancellation.
+        let launched_browser = jar_argv.is_some();
+        let browser: Option<std::process::Child> = if let Some((exe, args)) = jar_argv {
             Command::new(&exe).args(&args).spawn().ok()
         } else {
             spawn_open_url(URL)
@@ -1589,7 +1594,7 @@ impl App {
                 },
                 is_error: false,
             });
-            for _ in 0..100 {
+            for _ in 0..300 {
                 // every browser at once, via the cookie helper
                 let mut tok = String::new();
                 if let Some(out) = library::run_python_script(&app_root().join("gcookies.py")) {
@@ -1598,6 +1603,19 @@ impl App {
                             tok = v.trim().to_string();
                             break;
                         }
+                    }
+                }
+                if launched_browser {
+                    let exited = matches!(
+                        browser2.lock().unwrap().as_mut().map(|c| c.try_wait()),
+                        Some(Ok(Some(_)))
+                    );
+                    if exited {
+                        let _ = tx.send(Msg::Toast {
+                            msg: "browser closed before sign-in finished — reopen it when you're ready".into(),
+                            is_error: true,
+                        });
+                        return;
                     }
                 }
                 if !tok.is_empty() {
@@ -1616,7 +1634,7 @@ impl App {
                     }
                     return;
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(1));
             }
             let _ = tx.send(Msg::Toast {
                 msg: "gave up after 5 minutes of waiting — no oauth_token appeared; paste it manually below".into(),
