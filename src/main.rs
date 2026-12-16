@@ -3390,13 +3390,13 @@ impl App {
                         ui.add_space(20.0);
                         ui.vertical(|ui| {
                             ui.set_width(w);
+                            self.upload_card(ui);
+                            ui.add_space(14.0);
                             self.storage_card(ui);
                             ui.add_space(14.0);
                             self.look_card(ui);
                             ui.add_space(14.0);
                             self.controls_card(ui);
-                            ui.add_space(14.0);
-                            self.upload_card(ui);
                             ui.add_space(14.0);
                             self.cache_card(ui);
                             ui.add_space(14.0);
@@ -4659,9 +4659,19 @@ impl App {
 
     fn upload_card(&mut self, ui: &mut egui::Ui) {
         let uploader_on = local_uploader_control_enabled();
+        let watching = self.snap.lock().unwrap().watcher;
         let mut mode = self.upload_mode.clone();
         let mut pick = false;
+        let mut open_sync = false;
         settings_card(ui, "Uploads", |ui| {
+            ui.label(
+                egui::RichText::new(
+                    "Upload now: drag photos or videos anywhere onto the app, or pick files below.                      Nothing uploads until you press Start in the review popup.",
+                )
+                .size(13.0)
+                .color(INK_SOFT),
+            );
+            ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("What an upload costs you")
                     .size(14.5)
@@ -4721,6 +4731,19 @@ impl App {
                         .color(INK_SOFT),
                 );
             }
+            if linux_sync_available() {
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new(if watching {
+                        "Automatic folder uploads: on — new files in watched folders upload by themselves."
+                    } else {
+                        "Automatic folder uploads: off — pick folders once and new files there upload by themselves."
+                    })
+                    .size(12.5)
+                    .color(INK_SOFT),
+                );
+                open_sync = ui.button("Auto-upload settings…").clicked();
+            }
         });
         if mode != self.upload_mode {
             self.upload_mode = mode;
@@ -4728,6 +4751,9 @@ impl App {
         }
         if pick {
             self.upload_pick();
+        }
+        if open_sync {
+            *self.page.lock().unwrap() = "sync".into();
         }
     }
 
@@ -5457,8 +5483,16 @@ impl App {
                     12345,
                     t,
                 );
-                ui.label(egui::RichText::new("your whole Google Photos, as a desktop app — plus the sync robot").size(15.0).color(INK_SOFT));
-                ui.add_space(26.0);
+                ui.label(egui::RichText::new("your whole Google Photos, as a desktop app").size(15.0).color(INK_SOFT));
+                ui.add_space(18.0);
+                for step in [
+                    "1 · Sign in once — Google may ask for your password, or offer your phone/passkey",
+                    "2 · Your library opens right here: photos, videos and albums",
+                    "3 · Upload anytime: drag files onto the app, or Settings, then Uploads",
+                ] {
+                    ui.label(egui::RichText::new(step).size(13.5).color(INK_SOFT));
+                }
+                ui.add_space(22.0);
                 ui.horizontal(|ui| { ui.add_space(ui.available_width() / 2.0 - 150.0); });
                 ui.label(egui::RichText::new("sign in to open your library").size(18.0).strong());
                 if linux_sync_available() {
@@ -5513,10 +5547,12 @@ impl App {
                 } else {
                     ui.label(egui::RichText::new(linux_sync_notice(false)).size(12.0).color(INK_SOFT));
                 }
-                ui.add_space(30.0);
-                if ui.button("advanced — sync robot, folders, settings (no sign-in needed)").clicked() {
-                    *self.page.lock().unwrap() = "sync".into();
-                }
+                ui.add_space(18.0);
+                ui.label(
+                    egui::RichText::new("After signing in you land right in your library. Upload and auto-upload settings live in Settings, under Uploads.")
+                        .size(12.0)
+                        .color(INK_SOFT),
+                );
             });
         });
     }

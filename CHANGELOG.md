@@ -28,6 +28,7 @@
   installed command in examples.
 - "Log out of ALL accounts" now runs immediately; its flag was checked earlier
   in the same frame and never took effect.
+- First-run flow: the sign-in page now explains sign-in, library and uploads in three steps; Settings leads with Uploads (including auto-upload status); sign-in lands straight in the library.
 - Uploads no longer vanish silently: the staged queue survives a busy or
   missing-uploader start, uploads use the app-selected account, failures show
   the real uploader error, and the grid refreshes after a successful upload.
