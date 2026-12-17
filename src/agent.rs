@@ -263,6 +263,7 @@ fn dispatch(s: &library::Session, command: &str, argv: &[String]) -> i32 {
             let k = keys(argv);
             if k.is_empty() { return err(command, "missing --keys"); }
             let clean = argv.iter().any(|a| a == "--clean");
+            let zip_mode = argv.iter().any(|a| a == "--zip");
             let items = find_items(s, &k);
             if items.is_empty() {
                 return err(command, "none of the keys were found in the first pages of recent/archive/favorites/trash");
@@ -277,6 +278,7 @@ fn dispatch(s: &library::Session, command: &str, argv: &[String]) -> i32 {
             let infos = library::bulk_info(s, &k);
             let mut used = std::collections::HashSet::new();
             let (mut saved, mut failed) = (Vec::new(), Vec::new());
+            let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
             for it in &items {
                 let raw = infos.iter().find(|b| b.media_key == it.media_key)
                     .map(|b| b.filename.as_str())
@@ -293,15 +295,32 @@ fn dispatch(s: &library::Session, command: &str, argv: &[String]) -> i32 {
                         } else {
                             bytes
                         };
-                        let dest = dir.join(&unique);
-                        if std::fs::write(&dest, bytes).is_ok() {
-                            saved.push(dest.to_string_lossy().into_owned());
+                        if zip_mode {
+                            entries.push((unique, bytes));
                         } else {
-                            failed.push(it.media_key.clone());
+                            let dest = dir.join(&unique);
+                            if std::fs::write(&dest, bytes).is_ok() {
+                                saved.push(dest.to_string_lossy().into_owned());
+                            } else {
+                                failed.push(it.media_key.clone());
+                            }
                         }
                     }
                     None => failed.push(it.media_key.clone()),
                 }
+            }
+            if zip_mode {
+                let ts = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let dest = dir.join("gphotos-selection.zip");
+                if std::fs::write(&dest, crate::build_zip(&entries, ts)).is_ok() {
+                    saved.push(dest.to_string_lossy().into_owned());
+                } else {
+                    failed.extend(entries.iter().map(|(n, _)| n.clone()));
+                }
+                return ok(command, json!({"saved": saved, "failed": failed, "missing": missing, "dir": dir.to_string_lossy(), "clean": clean, "zip": true}));
             }
             ok(command, json!({"saved": saved, "failed": failed, "missing": missing, "dir": dir.to_string_lossy(), "clean": clean}))
         }
