@@ -823,19 +823,20 @@ pub(crate) fn run_python_script(script: &std::path::Path) -> Option<String> {
 // regular cookie dump filters out; fifecookies.py emits the merged header
 pub fn fife_cookie_header() -> String {
     // cached: the keyring-decrypt python helper takes a second or two, and
-    // brave only rotates these timestamps slowly
-    static CACHE: std::sync::OnceLock<std::sync::Mutex<(Instant, String)>> =
+    // brave only rotates these timestamps slowly. Keyed by selected jar so
+    // an account switch refetches instead of serving the old header.
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<(Instant, String, String)>> =
         std::sync::OnceLock::new();
     let cache = CACHE.get_or_init(|| {
-        std::sync::Mutex::new((Instant::now() - Duration::from_secs(3600), String::new()))
+        std::sync::Mutex::new((Instant::now() - Duration::from_secs(3600), String::new(), String::new()))
     });
+    let jar = crate::setting("selected_jar", "");
     let mut g = cache.lock().unwrap();
-    if !g.1.is_empty() && g.0.elapsed() < Duration::from_secs(600) {
+    if !g.1.is_empty() && g.2 == jar && g.0.elapsed() < Duration::from_secs(600) {
         return g.1.clone();
     }
     // The selected account's cookies must win name collisions across
     // browser profiles, or the fife CDN answers 403 for its items.
-    let jar = crate::setting("selected_jar", "");
     if !jar.is_empty() {
         std::env::set_var("GPHOTOS_PREFERRED_JAR", &jar);
     }
@@ -844,7 +845,7 @@ pub fn fife_cookie_header() -> String {
         .map(|s| s.trim().replace('\n', "; "))
         .unwrap_or_default();
     if !v.is_empty() {
-        *g = (Instant::now(), v.clone());
+        *g = (Instant::now(), v.clone(), jar.clone());
     }
     v
 }
