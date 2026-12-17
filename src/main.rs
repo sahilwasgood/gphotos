@@ -2776,6 +2776,67 @@ impl App {
                     .ok();
                     true
                 }
+                "download-zip" => {
+                    // kazexor Clean-EXIF Album ZIP: one archive, JPEGs
+                    // stripped of EXIF/GPS, everything else original.
+                    const MAX_DOWNLOAD: usize = 200;
+                    let dir = dirs::download_dir()
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("gphotos-export");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let chosen: Vec<&library::MediaItem> = items
+                        .iter()
+                        .filter(|i| media.contains(&i.media_key))
+                        .take(MAX_DOWNLOAD)
+                        .collect();
+                    let bulk = bulk_sh.lock().unwrap().clone();
+                    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+                    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+                    let mut failed = 0usize;
+                    for it in chosen {
+                        let suffix = if it.is_video { "=dv" } else { "=d" };
+                        let raw = bulk
+                            .get(&it.media_key)
+                            .map(|(f, _)| f.as_str())
+                            .unwrap_or(it.media_key.as_str());
+                        let unique = export_filename(raw, &it.media_key, it.is_video, &mut used);
+                        let got = fetch_media(&it.thumb, &library::fife_cookie_header(), suffix)
+                            .filter(|b| !b.is_empty());
+                        match got {
+                            Some(bytes) => {
+                                let bytes = if it.is_video {
+                                    bytes
+                                } else {
+                                    strip_jpeg_metadata(&bytes).unwrap_or(bytes)
+                                };
+                                entries.push((unique, bytes));
+                            }
+                            None => failed += 1,
+                        }
+                    }
+                    let dest = dir.join("gphotos-selection.zip");
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let written = std::fs::write(&dest, build_zip(&entries, ts)).is_ok();
+                    tx.send(Msg::Toast {
+                        msg: if written {
+                            format!(
+                                "saved {} item(s) as clean ZIP to {} ({} failed, max {})",
+                                entries.len(),
+                                dest.display(),
+                                failed,
+                                MAX_DOWNLOAD
+                            )
+                        } else {
+                            "could not write the ZIP archive".into()
+                        },
+                        is_error: !written || entries.is_empty(),
+                    })
+                    .ok();
+                    written && !entries.is_empty()
+                }
                 "share" => match library::create_share_link(&s, &media) {
                     Some(url) => {
                         let copied = copy_links && copy_text_to_clipboard(&url);
@@ -2846,7 +2907,7 @@ impl App {
             }
             // the download arm reports its own totals and does not change the
             // library, so a generic success toast + refresh would be noise
-            if action != "download" && action != "download-clean" {
+            if action != "download" && action != "download-clean" && action != "download-zip" {
                 let _ = tx.send(Msg::Toast {
                     msg: if ok {
                         format!("done: {} item(s) — refreshing…", sel.len())
@@ -7004,6 +7065,9 @@ impl App {
                     }
                     if ui.button("clean copies").clicked() {
                         self.lib_action("download-clean");
+                    }
+                    if ui.button("download .zip").clicked() {
+                        self.lib_action("download-zip");
                     }
                     if s_shared && ui.button("manage").clicked() {
                         open_url(&format!("https://photos.google.com/links/{}", &sv[5..]));
@@ -12221,6 +12285,73 @@ impl Slots {
 }
 
 // tiny deterministic hash for grouping identical filenames without a crate
+fn dos_datetime(ts: i64) -> (u16, u16) {
+    let (days, secs) = (ts.div_euclid(86400), ts.rem_euclid(86400));
+    let (mut y, m, d) = library::civil_from_days(days);
+    y = y.clamp(1980, 2107);
+    let date = (((y - 1980) as u16) << 9) | ((m as u16) << 5) | d as u16;
+    let time = (((secs / 3600) as u16) << 11) | ((((secs % 3600) / 60) as u16) << 5) | ((secs % 60) as u16 / 2);
+    (time, date)
+}
+
+// Stored (uncompressed) ZIP: enough for a clean-copy album pack the user
+// can unzip anywhere. Entries over 4 GiB are the caller's problem (the
+// download cap keeps selections far below that in practice).
+fn build_zip(entries: &[(String, Vec<u8>)], ts: i64) -> Vec<u8> {
+    let (dtime, ddate) = dos_datetime(ts.max(0));
+    let mut out: Vec<u8> = Vec::new();
+    let mut central: Vec<u8> = Vec::new();
+    let u16le = |v: u16| v.to_le_bytes();
+    let u32le = |v: u32| v.to_le_bytes();
+    for (name, data) in entries {
+        let crc = crc32(data) as u32;
+        let offset = out.len() as u32;
+        let nb = name.as_bytes();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&u16le(20));
+        out.extend_from_slice(&u16le(0x0800)); // UTF-8 names
+        out.extend_from_slice(&u16le(0)); // stored
+        out.extend_from_slice(&u16le(dtime));
+        out.extend_from_slice(&u16le(ddate));
+        out.extend_from_slice(&u32le(crc));
+        out.extend_from_slice(&u32le(data.len() as u32));
+        out.extend_from_slice(&u32le(data.len() as u32));
+        out.extend_from_slice(&u16le(nb.len() as u16));
+        out.extend_from_slice(&u16le(0));
+        out.extend_from_slice(nb);
+        out.extend_from_slice(data);
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&u16le(20));
+        central.extend_from_slice(&u16le(20));
+        central.extend_from_slice(&u16le(0x0800));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(dtime));
+        central.extend_from_slice(&u16le(ddate));
+        central.extend_from_slice(&u32le(crc));
+        central.extend_from_slice(&u32le(data.len() as u32));
+        central.extend_from_slice(&u32le(data.len() as u32));
+        central.extend_from_slice(&u16le(nb.len() as u16));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u32le(0));
+        central.extend_from_slice(&u32le(offset));
+        central.extend_from_slice(nb);
+    }
+    let cd_start = out.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&u16le(0));
+    out.extend_from_slice(&u16le(0));
+    out.extend_from_slice(&u16le(entries.len() as u16));
+    out.extend_from_slice(&u16le(entries.len() as u16));
+    out.extend_from_slice(&u32le(central.len() as u32));
+    out.extend_from_slice(&u32le(cd_start));
+    out.extend_from_slice(&u16le(0));
+    out
+}
+
 fn crc32(bytes: &[u8]) -> u64 {
     let mut c = 0xffff_ffffu64;
     for &b in bytes {
@@ -14806,6 +14937,33 @@ mod autocomplete_tests {
         assert_eq!(dhash(&bright_right, [w, h]), dhash(&bright_right, [w, h]));
         assert_eq!(hamming(dhash(&flat, [w, h]), dhash(&flat, [w, h])), 0);
         assert_eq!(dhash(&flat, [4, 4]), 0);
+    }
+
+    #[test]
+    fn build_zip_layout_and_crc() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let entries = vec![
+            ("a.jpg".to_string(), b"hello".to_vec()),
+            ("sub/b.bin".to_string(), vec![0u8; 3]),
+        ];
+        let zip = build_zip(&entries, 1710460800);
+        assert!(zip.starts_with(b"PK\x03\x04"));
+        assert_eq!(zip.windows(4).filter(|w| *w == b"PK\x03\x04").count(), 2);
+        assert_eq!(zip.windows(4).filter(|w| *w == b"PK\x01\x02").count(), 2);
+        assert_eq!(zip.windows(4).filter(|w| *w == b"PK\x05\x06").count(), 1);
+        assert!(zip.windows(5).any(|w| w == b"hello"));
+        // end record: entry counts = 2,2
+        let end = zip.len() - 22;
+        assert_eq!(u16::from_le_bytes([zip[end + 8], zip[end + 9]]), 2);
+        assert_eq!(u16::from_le_bytes([zip[end + 10], zip[end + 11]]), 2);
+        // empty zip is just the end record
+        let empty = build_zip(&[], 0);
+        assert_eq!(empty.len(), 22);
+        assert!(empty.starts_with(b"PK\x05\x06"));
+        // pre-1980 timestamps clamp instead of wrapping
+        let (t, d) = dos_datetime(0);
+        assert_eq!(d, 1 << 5 | 1); // 1980-01-01
+        assert_eq!(t, 0);
     }
 
     #[test]
