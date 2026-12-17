@@ -1312,6 +1312,8 @@ struct App {
     upload_cancel: Arc<AtomicBool>,
     upload_progress: Option<(usize, usize)>,
     last_upload_done: Option<Instant>,
+    error_count: usize,
+    last_error: Option<String>,
     album_fetch_tried: bool,
     suggest_open: bool,
     search_suggest_open: bool,
@@ -1600,6 +1602,8 @@ impl App {
             upload_cancel: Arc::new(AtomicBool::new(false)),
             upload_progress: None,
             last_upload_done: None,
+            error_count: 0,
+            last_error: None,
             album_fetch_tried: false,
             suggest_open: false,
             search_suggest_open: false,
@@ -3455,6 +3459,10 @@ impl eframe::App for App {
                     self.undo = Some((action, keys, Instant::now()));
                 }
                 Msg::Toast { msg, is_error } => {
+                    if is_error {
+                        self.error_count += 1;
+                        self.last_error = Some(msg.clone());
+                    }
                     self.pending_toasts.push((msg, is_error, Instant::now()));
                 }
                 Msg::UploadProgress(done, total) => {
@@ -6494,6 +6502,18 @@ impl App {
                             ui.label(
                                 egui::RichText::new(pill).size(13.0).color(INK_SOFT),
                             );
+                        }
+                    }
+                    // Dismissible error strip (gotohp #120): counts stay,
+                    // the message goes away when you wave it off.
+                    if let Some(err) = self.last_error.clone() {
+                        ui.label(
+                            egui::RichText::new(format!("{} — {} error(s) this session", truncate(&err, 60), self.error_count))
+                                .size(12.5)
+                                .color(RED),
+                        );
+                        if ui.small_button("dismiss").clicked() {
+                            self.last_error = None;
                         }
                     }
                     // Local filename suggestions under the search box:
