@@ -1333,6 +1333,7 @@ struct App {
     // video: where each file was left off, and the seek-bar hover preview
     resume: std::collections::HashMap<String, f64>,
     resume_ok: bool,
+    resume_mode: u8,
     resume_wrote: Instant,
     seek_thumb: Option<SeekThumb>,
     // controls reappear when the pointer comes near, or right after a key
@@ -1342,7 +1343,7 @@ struct App {
     ctl_move: Instant,
     last_pointer: Option<Pos2>,
     // "resumed from 12:34" strip, up for a few seconds after a resume
-    resume_note: Option<(String, f64, Instant)>,
+    resume_note: Option<(String, f64, Instant, bool)>,
     // hover previews: which video tile the pointer is on, and its player
     hover_want: Option<(String, String)>,
     hover_prev: Option<String>,
@@ -1626,7 +1627,8 @@ impl App {
             jump_text: std::env::var("GPHOTOS_JUMPTEXT").unwrap_or_default(),
             rail_on: setting("rail", "1") != "0",
             resume: load_resume(),
-            resume_ok: setting("resume", "1") != "0",
+            resume_ok: resume_mode_setting() != 0,
+            resume_mode: resume_mode_setting(),
             resume_wrote: Instant::now(),
             seek_thumb: None,
             ctl_touch: Instant::now() - Duration::from_secs(60),
@@ -3654,7 +3656,9 @@ impl eframe::App for App {
                         let dur = self.vid.as_ref().map(|v| v.dur).unwrap_or(0.0);
                         let from = self.resume_at(&key, dur).unwrap_or(0.0);
                         if from > 0.0 {
-                            self.resume_note = Some((key.clone(), from, Instant::now()));
+                            self.resume_note = Some((key.clone(), from, Instant::now(), false));
+                        } else if let Some(ask) = self.resume_ask_at(&key, dur) {
+                            self.resume_note = Some((key.clone(), ask, Instant::now(), true));
                         }
                         self.video_start(from);
                     }
@@ -5282,23 +5286,38 @@ impl App {
                 .color(INK_SOFT),
             );
             ui.add_space(10.0);
-            let mut resume = self.resume_ok;
-            if ui
-                .checkbox(
-                    &mut resume,
-                    egui::RichText::new("Pick videos up where I stopped").size(14.5).color(INK),
-                )
-                .changed()
+            ui.label(
+                egui::RichText::new("Pick videos up where I stopped").size(14.5).color(INK),
+            );
+            ui.add_space(4.0);
             {
-                self.resume_ok = resume;
-                set_setting("resume", if resume { "1" } else { "0" });
+                let mut mode = self.resume_mode;
+                let label = match mode {
+                    0 => "Never",
+                    2 => "Ask first",
+                    _ => "Always",
+                };
+                let resp = egui::ComboBox::from_id_salt("resume_mode")
+                    .selected_text(label)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut mode, 1u8, "Always — open where you left");
+                        ui.selectable_value(&mut mode, 2u8, "Ask first — offer, start at the top");
+                        ui.selectable_value(&mut mode, 0u8, "Never — always start over");
+                    });
+                if resp.response.changed() && mode != self.resume_mode {
+                    self.resume_mode = mode;
+                    self.resume_ok = mode != 0;
+                    set_setting("resume_mode", &mode.to_string());
+                    set_setting("resume", if self.resume_ok { "1" } else { "0" });
+                }
             }
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
-                    "A film you did not finish opens at the second you left, with a small \
-                     \"start over\" next to it. Anything within ten seconds of the end is \
-                     treated as finished and starts from the top.",
+                    "Always: a film you did not finish opens at the second you left, with a \
+                     small \"start over\" next to it. Ask first: it opens at the top and \
+                     offers \"pick up from…\" for a few seconds. Anything within ten \
+                     seconds of the end counts as finished either way.",
                 )
                 .size(13.0)
                 .color(INK_SOFT),
@@ -8996,7 +9015,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 // pick up where this film was left, like a real player does
                 let from = self.resume_at(&key, dur).unwrap_or(0.0);
                 if from > 0.0 {
-                    self.resume_note = Some((key.clone(), from, Instant::now()));
+                    self.resume_note = Some((key.clone(), from, Instant::now(), false));
+                } else if let Some(ask) = self.resume_ask_at(&key, dur) {
+                    self.resume_note = Some((key.clone(), ask, Instant::now(), true));
                 }
                 self.video_start(from);
             }
@@ -9298,7 +9319,15 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
     }
 
     fn resume_at(&self, key: &str, dur: f64) -> Option<f64> {
-        if !self.resume_ok || dur < 40.0 {
+        if self.resume_mode != 1 || dur < 40.0 {
+            return None;
+        }
+        let at = *self.resume.get(key)?;
+        Self::resume_allowed(at, dur).then_some(at)
+    }
+
+    fn resume_ask_at(&self, key: &str, dur: f64) -> Option<f64> {
+        if self.resume_mode != 2 || dur < 40.0 {
             return None;
         }
         let at = *self.resume.get(key)?;
@@ -9605,9 +9634,13 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             }
 
             // "resumed from 12:34" — said out loud, and undoable with one click
-            if let Some((key, at, shown)) = self.resume_note.clone() {
+            if let Some((key, at, shown, ask)) = self.resume_note.clone() {
                 if key == v.key && shown.elapsed() < Duration::from_secs(9) {
-                    let text = format!("resumed from {}", hhmmss(at));
+                    let text = if ask {
+                        format!("pick up from {}?", hhmmss(at))
+                    } else {
+                        format!("resumed from {}", hhmmss(at))
+                    };
                     let font = egui::FontId::proportional(12.5);
                     let galley = ui.painter().layout_no_wrap(
                         text.clone(),
@@ -9624,6 +9657,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                         Pos2::new(pic.left() + 14.0, pic.top() + 12.0),
                         Vec2::new(galley.size().x + g2.size().x + 34.0, 26.0),
                     );
+                    let (text_w, word_w) = (galley.size().x, g2.size().x);
                     let p = ui.painter();
                     p.rect_filled(pill, 13.0, Color32::from_black_alpha(190));
                     p.galley(
@@ -9639,13 +9673,29 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                         g2,
                         YELLOW,
                     );
-                    if ui
-                        .interact(pill, egui::Id::new("resume_note"), egui::Sense::click())
-                        .clicked()
-                    {
-                        act = Some((4, 0.0));
+                    let text_zone = Rect::from_min_size(
+                        Pos2::new(pill.left() + 6.0, pill.top() + 3.0),
+                        Vec2::new(text_w + 12.0, pill.height() - 6.0),
+                    );
+                    let word_zone = Rect::from_min_size(
+                        Pos2::new(pill.right() - word_w - 18.0, pill.top() + 3.0),
+                        Vec2::new(word_w + 12.0, pill.height() - 6.0),
+                    );
+                    if ui.interact(text_zone, egui::Id::new("resume_note_text"), egui::Sense::click()).clicked() {
+                        if ask {
+                            act = Some((1, at));
+                            self.resume_note = None;
+                        } else {
+                            act = Some((4, 0.0));
+                            self.resume_note = None;
+                            self.resume.remove(&key);
+                        }
+                    } else if ui.interact(word_zone, egui::Id::new("resume_note_word"), egui::Sense::click()).clicked() {
                         self.resume_note = None;
-                        self.resume.remove(&key);
+                        if !ask {
+                            act = Some((4, 0.0));
+                            self.resume.remove(&key);
+                        }
                     }
                 } else if shown.elapsed() >= Duration::from_secs(9) {
                     self.resume_note = None;
@@ -11595,6 +11645,17 @@ fn export_filename(raw: &str, key: &str, is_video: bool, used: &mut std::collect
     }
     used.insert(unique.clone());
     unique
+}
+
+
+// VLC-style tri-state resume: 0 never, 1 always, 2 ask first.
+fn resume_mode_setting() -> u8 {
+    match setting("resume_mode", "").trim() {
+        "0" => 0,
+        "2" => 2,
+        "1" => 1,
+        _ => if setting("resume", "1") == "0" { 0 } else { 1 },
+    }
 }
 
 fn set_setting(key: &str, val: &str) {
