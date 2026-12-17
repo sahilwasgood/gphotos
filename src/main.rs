@@ -1003,6 +1003,7 @@ struct App {
     upload_paused: Arc<AtomicBool>,
     upload_cancel: Arc<AtomicBool>,
     upload_progress: Option<(usize, usize)>,
+    last_upload_done: Option<Instant>,
     album_fetch_tried: bool,
     suggest_open: bool,
     search_suggest_open: bool,
@@ -1281,6 +1282,7 @@ impl App {
             upload_paused: Arc::new(AtomicBool::new(false)),
             upload_cancel: Arc::new(AtomicBool::new(false)),
             upload_progress: None,
+            last_upload_done: None,
             album_fetch_tried: false,
             suggest_open: false,
             search_suggest_open: false,
@@ -3083,7 +3085,15 @@ impl eframe::App for App {
                     self.pending_toasts.push((msg, is_error, Instant::now()));
                 }
                 Msg::UploadProgress(done, total) => {
-                    self.upload_progress = if total == 0 { None } else { Some((done, total)) };
+                    if total == 0 {
+                        // batch finished: remember when, for the pill below
+                        if self.upload_progress.is_some() {
+                            self.last_upload_done = Some(Instant::now());
+                        }
+                        self.upload_progress = None;
+                    } else {
+                        self.upload_progress = Some((done, total));
+                    }
                 }
                 Msg::PickedDirs(paths) => {
                     for p in paths {
@@ -6009,6 +6019,12 @@ impl App {
                                 Some((done, total)) => format!("Backing up · {done}/{total}"),
                                 None => "Preparing upload…".to_string(),
                             })
+                        } else if self
+                            .last_upload_done
+                            .map(|t| t.elapsed() < std::time::Duration::from_secs(8))
+                            .unwrap_or(false)
+                        {
+                            Some("Backed up".to_string())
                         } else {
                             None
                         };
