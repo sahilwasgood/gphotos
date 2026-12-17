@@ -10202,11 +10202,13 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 };
                 word(ui, if v_archive { "unarchive" } else { "archive" }, "vid_arch", 18, &mut act);
                 word(ui, if v_locked { "unlock" } else { "lock" }, "vid_lock", 19, &mut act);
-                word(ui, "GIF", "vid_gif", 22, &mut act);
-                word(ui, "storyboard", "vid_sb", 23, &mut act);
-                word(ui, "frame", "vid_frame", 24, &mut act);
-                word(ui, "compress", "vid_compress", 25, &mut act);
-                word(ui, "audio", "vid_audio", 26, &mut act);
+                if pic.width() >= 900.0 {
+                    word(ui, "GIF", "vid_gif", 22, &mut act);
+                    word(ui, "storyboard", "vid_sb", 23, &mut act);
+                    word(ui, "frame", "vid_frame", 24, &mut act);
+                    word(ui, "compress", "vid_compress", 25, &mut act);
+                    word(ui, "audio", "vid_audio", 26, &mut act);
+                }
                 if self.viewer_confirm_del {
                     word(ui, "YES, delete", "vid_del_yes", 20, &mut act);
                 } else {
