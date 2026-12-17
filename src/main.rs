@@ -327,6 +327,56 @@ fn creds_list_contains(out: &str, email: &str) -> bool {
             .any(|l| l == email)
 }
 
+// "Photos Wrapped" from the local scan only — no extra network. Dates are
+// media timestamps bucketed by civil day/month/year.
+struct WrappedStats {
+    total: usize,
+    videos: usize,
+    first: i64,
+    last: i64,
+    busiest_year: (i64, usize),
+    busiest_month: (i64, u32, usize),
+    busiest_day: (i64, u32, u32, usize),
+}
+
+fn wrapped_stats(items: &[library::MediaItem]) -> Option<WrappedStats> {
+    let mut videos = 0usize;
+    let (mut first, mut last) = (i64::MAX, i64::MIN);
+    let mut by_year: std::collections::HashMap<i64, usize> = Default::default();
+    let mut by_month: std::collections::HashMap<(i64, u32), usize> = Default::default();
+    let mut by_day: std::collections::HashMap<(i64, u32, u32), usize> = Default::default();
+    for it in items {
+        if it.is_video {
+            videos += 1;
+        }
+        if it.ts <= 0 {
+            continue;
+        }
+        first = first.min(it.ts);
+        last = last.max(it.ts);
+        let (y, m, d) = library::civil_from_days(it.ts.div_euclid(86400));
+        *by_year.entry(y).or_default() += 1;
+        *by_month.entry((y, m)).or_default() += 1;
+        *by_day.entry((y, m, d)).or_default() += 1;
+    }
+    if first == i64::MAX {
+        return None;
+    }
+    fn top_entry<K: Copy>(m: &std::collections::HashMap<K, usize>) -> Option<(K, usize)> {
+        m.iter().max_by_key(|(_, n)| **n).map(|(k, n)| (*k, *n))
+    }
+    let ((by, bn), (bm, bn2), (bd, bn3)) = (top_entry(&by_year)?, top_entry(&by_month)?, top_entry(&by_day)?);
+    Some(WrappedStats {
+        total: items.len(),
+        videos,
+        first,
+        last,
+        busiest_year: (by, bn),
+        busiest_month: (bm.0, bm.1, bn2),
+        busiest_day: (bd.0, bd.1, bd.2, bn3),
+    })
+}
+
 // Edit-clone filename normalization for the dupes review: "IMG_1 (1).jpg",
 // "IMG_1~2.jpg" and "IMG_1 copy.jpg" are the same shot as "IMG_1.jpg".
 fn clone_base_name(name: &str) -> String {
@@ -4506,6 +4556,39 @@ impl App {
         .show(ctx, |ui| {
             ui.set_width(520.0);
             ui.label(egui::RichText::new(quota).size(13.0).color(INK));
+            {
+                let items = self.all_items.lock().unwrap().clone();
+                if let Some(w) = wrapped_stats(&items) {
+                    ui.add_space(8.0);
+                    ui.label(egui::RichText::new("Your library, wrapped").size(14.0).strong().color(INK));
+                    let line = |t: String| egui::RichText::new(t).size(12.5).color(INK_SOFT);
+                    ui.label(line(format!(
+                        "{} items · {} photos · {} videos",
+                        w.total,
+                        w.total - w.videos,
+                        w.videos
+                    )));
+                    ui.label(line(format!(
+                        "from {} to {}",
+                        date_label(w.first),
+                        date_label(w.last)
+                    )));
+                    ui.label(line(format!(
+                        "busiest year: {} ({} items)",
+                        w.busiest_year.0, w.busiest_year.1
+                    )));
+                    ui.label(line(format!(
+                        "busiest month: {} {} ({})",
+                        month_name(w.busiest_month.1),
+                        w.busiest_month.0,
+                        w.busiest_month.2
+                    )));
+                    ui.label(line(format!(
+                        "busiest day: {}-{:02}-{:02} ({})",
+                        w.busiest_day.0, w.busiest_day.1, w.busiest_day.2, w.busiest_day.3
+                    )));
+                }
+            }
             ui.add_space(8.0);
             scan = ui
                 .add_enabled(
@@ -14008,6 +14091,38 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn wrapped_stats_buckets_by_civil_dates() {
+        let mk = |ts: i64, video: bool| library::MediaItem {
+            media_key: format!("k{ts}"),
+            dedup_key: String::new(),
+            thumb: String::new(),
+            title: String::new(),
+            w: 0,
+            h: 0,
+            is_favorite: false,
+            ts,
+            is_video: video,
+            duration_ms: 0,
+        };
+        // 2024-03-15 (two items) + 2023-01-01 video + undated item
+        let items = vec![
+            mk(1710460800, false),
+            mk(1710460900, false),
+            mk(1672531200, true),
+            mk(0, false),
+        ];
+        let w = wrapped_stats(&items).unwrap();
+        assert_eq!(w.total, 4);
+        assert_eq!(w.videos, 1);
+        assert_eq!(w.busiest_year, (2024, 2));
+        assert_eq!(w.busiest_month, (2024, 3, 2));
+        assert_eq!(w.busiest_day, (2024, 3, 15, 2));
+        assert_eq!(w.first, 1672531200);
+        assert!(wrapped_stats(&[]).is_none());
+        assert!(wrapped_stats(&[mk(0, false)]).is_none());
     }
 
     #[test]
