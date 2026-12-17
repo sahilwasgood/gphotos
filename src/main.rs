@@ -7477,6 +7477,15 @@ impl App {
                             }
                         };
                         ui.label(egui::RichText::new(msg).color(INK_SOFT));
+                        if cur_view == "recent" {
+                            ui.add_space(10.0);
+                            if ui
+                                .button(egui::RichText::new("Upload photos or videos").size(15.0).strong())
+                                .clicked()
+                            {
+                                self.upload_pick();
+                            }
+                        }
                     }
                     // first page still in flight: hold the grid's shape
                     if items.is_empty() && busy && !listing_view && !hog_view {
