@@ -2866,6 +2866,7 @@ impl eframe::App for App {
         let mut want_jump = None;
         let mut want_sel_action: Option<&str> = None;
         let mut want_select_all = false;
+        let mut want_upload_pick = false;
         let mut want_clear_sel = false;
         let selected_is_fav = {
             let sel = self.lib_selected.lock().unwrap();
@@ -2907,9 +2908,14 @@ impl eframe::App for App {
                     } else if i.key_pressed(egui::Key::Escape) && !self.show_keys {
                         // with the key card up, Escape closes the card instead
                         want_clear_sel = true;
+                    } else if i.key_pressed(egui::Key::U) {
+                        want_upload_pick = true;
                     }
                 }
             });
+            if want_upload_pick {
+                self.upload_pick();
+            }
             if want_select_all {
                 self.select_all();
             }
@@ -5876,6 +5882,7 @@ impl App {
                             ("ctrl / shift + click", "select one tile, or a range"),
                             ("?", "open the keyboard shortcuts card"),
                             ("g", "jump to a date"),
+                ("u", "upload photos or videos… (file picker)"),
                         ] {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -6537,6 +6544,9 @@ impl App {
                                 }
                                 v if v.starts_with("filter:") =>
                                     "no items match these filters — turn one off to widen the view".to_string(),
+                                v if v == "recent" && !busy => {
+                                    "No photos yet — drag photos or videos anywhere onto the app, or press Upload in the top bar".to_string()
+                                }
                                 _ => "loading your photos… (first refresh may take a moment)".to_string(),
                             }
                         };
