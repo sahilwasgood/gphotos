@@ -475,6 +475,34 @@ fn strip_jpeg_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+// Laplacian-variance sharpness over a thumbnail's luminance (the burst
+// best-shot heuristic): high-frequency checkerboards score high, flat or
+// smooth gradients score ~0.
+fn sharpness(pixels: &[Color32], size: [usize; 2]) -> f64 {
+    let (w, h) = (size[0], size[1]);
+    if w < 3 || h < 3 || pixels.len() < w * h {
+        return 0.0;
+    }
+    let lum = |x: usize, y: usize| -> f64 {
+        let c = pixels[y * w + x].to_array();
+        c[0] as f64 * 0.299 + c[1] as f64 * 0.587 + c[2] as f64 * 0.114
+    };
+    let (mut sum, mut sumsq, mut n) = (0.0f64, 0.0f64, 0usize);
+    for y in 1..h - 1 {
+        for x in 1..w - 1 {
+            let lap = 4.0 * lum(x, y) - lum(x - 1, y) - lum(x + 1, y) - lum(x, y - 1) - lum(x, y + 1);
+            sum += lap;
+            sumsq += lap * lap;
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0.0;
+    }
+    let mean = sum / n as f64;
+    (sumsq / n as f64 - mean * mean).max(0.0)
+}
+
 // Edit-clone filename normalization for the dupes review: "IMG_1 (1).jpg",
 // "IMG_1~2.jpg" and "IMG_1 copy.jpg" are the same shot as "IMG_1.jpg".
 fn clone_base_name(name: &str) -> String {
@@ -7388,11 +7416,33 @@ impl App {
                                 };
                                 ui.label(egui::RichText::new(header).size(15.0).strong().color(INK));
                             }
+                            let sharpest: Option<String> = if burst_view {
+                                let thumbs = self.thumbs.lock().unwrap();
+                                let mut best: Option<(String, f64)> = None;
+                                for it in &gitems {
+                                    if let Some(img) = thumbs.get(&it.media_key) {
+                                        let score = sharpness(&img.pixels, img.size);
+                                        if best.as_ref().map(|(_, b)| score > *b).unwrap_or(true) {
+                                            best = Some((it.media_key.clone(), score));
+                                        }
+                                    }
+                                }
+                                best.map(|(k, _)| k)
+                            } else {
+                                None
+                            };
+                            if burst_view && sharpest.is_some() {
+                                ui.label(
+                                    egui::RichText::new("yellow dot = sharpest of the burst")
+                                        .size(11.0)
+                                        .color(INK_SOFT),
+                                );
+                            }
                             ui.horizontal_wrapped(|ui| {
                                 for it in gitems {
                                     if hog_view {
                                         ui.vertical(|ui| {
-                                            self.draw_thumb_cell(ui, it, sel_set.contains(&it.media_key), items);
+                                            self.draw_thumb_cell(ui, it, sel_set.contains(&it.media_key), items, None);
                                             let b = *sizes_map.get(&it.media_key).unwrap_or(&0) as f64;
                                             let mut txt = library::human(b as u64);
                                             if it.is_video && it.duration_ms > 0 {
@@ -7419,7 +7469,7 @@ impl App {
                                             }
                                         });
                                     } else {
-                                        self.draw_thumb_cell(ui, it, sel_set.contains(&it.media_key), items);
+                                        self.draw_thumb_cell(ui, it, sel_set.contains(&it.media_key), items, sharpest.as_deref());
                                     }
                                 }
                             });
@@ -7483,6 +7533,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         it: &library::MediaItem,
         selected: bool,
         shown: &[library::MediaItem],
+        sharpest: Option<&str>,
     ) {
         let (cell, resp) = ui.allocate_exact_size(Vec2::splat(self.thumb_size), egui::Sense::click());
         // a jump target may be offscreen, so ask for the scroll BEFORE the
@@ -7549,6 +7600,12 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 Rect::from_min_size(Pos2::ZERO, Vec2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
+        }
+        // burst best-shot marker: yellow dot, top-right (header explains)
+        if sharpest == Some(it.media_key.as_str()) {
+            let c = cell.right_top() + Vec2::new(-11.0, 11.0);
+            painter.circle_filled(c, 6.5, YELLOW);
+            painter.circle_stroke(c, 6.5, Stroke::new(1.5_f32, INK));
         }
         // one widget per cell: click in the corner circle toggles selection,
         // a click anywhere else opens the photo full screen
@@ -14212,6 +14269,29 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn sharpness_prefers_checkerboard_over_smooth() {
+        let (w, h) = (16usize, 16usize);
+        let checker: Vec<Color32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                if (x + y) % 2 == 0 { Color32::BLACK } else { Color32::WHITE }
+            })
+            .collect();
+        let gradient: Vec<Color32> = (0..w * h)
+            .map(|i| {
+                let v = ((i % w) * 16) as u8;
+                Color32::from_rgb(v, v, v)
+            })
+            .collect();
+        let flat = vec![Color32::GRAY; w * h];
+        assert!(sharpness(&checker, [w, h]) > 1000.0);
+        assert!(sharpness(&gradient, [w, h]) < 1.0);
+        assert_eq!(sharpness(&flat, [w, h]), 0.0);
+        assert_eq!(sharpness(&checker, [2, 2]), 0.0);
+        assert_eq!(sharpness(&[], [w, h]), 0.0);
     }
 
     #[test]
