@@ -965,6 +965,7 @@ struct App {
     locked_in_ui: bool,
     // coming back from the viewer: the grid scrolls to the item you were on
     scroll_anchor: Option<String>,
+    grid_focus: Option<String>,
     // jump-to-date: the second a typed date resolves to, waiting for its page
     jump_target: Option<i64>,
     jump_open: bool,
@@ -1251,6 +1252,7 @@ impl App {
             // the locked folder is a settings switch now, not a sidebar entry
             locked_in_ui: setting("locked_in_ui", "0") != "0",
             scroll_anchor: None,
+            grid_focus: None,
             jump_target: None,
             jump_open: std::env::var("GPHOTOS_JUMPDATE").is_ok(),
             jump_text: std::env::var("GPHOTOS_JUMPTEXT").unwrap_or_default(),
@@ -2986,6 +2988,8 @@ impl eframe::App for App {
         let mut want_sel_action: Option<&str> = None;
         let mut want_select_all = false;
         let mut want_upload_pick = false;
+        let mut grid_nav: Option<i32> = None;
+        let mut grid_enter = false;
         let mut want_pause_toggle = false;
         let mut want_clear_sel = false;
         let selected_is_fav = {
@@ -3032,9 +3036,47 @@ impl eframe::App for App {
                         want_upload_pick = true;
                     } else if i.key_pressed(egui::Key::P) {
                         want_pause_toggle = true;
+                    } else if i.key_pressed(egui::Key::ArrowRight) {
+                        grid_nav = Some(1);
+                    } else if i.key_pressed(egui::Key::ArrowLeft) {
+                        grid_nav = Some(-1);
+                    } else if i.key_pressed(egui::Key::ArrowDown) {
+                        grid_nav = Some(1000); // resolved to +cols below
+                    } else if i.key_pressed(egui::Key::ArrowUp) {
+                        grid_nav = Some(-1000);
+                    } else if i.key_pressed(egui::Key::Enter) {
+                        grid_enter = true;
                     }
                 }
             });
+            if grid_nav.is_some() || grid_enter {
+                let items = self.lib_items.lock().unwrap().clone();
+                if !items.is_empty() {
+                    let cols = (ctx.screen_rect().width() / (self.thumb_size + 8.0)) as usize;
+                    let cols = cols.clamp(1, 64) as i32;
+                    let cur = self
+                        .grid_focus
+                        .as_deref()
+                        .and_then(|k| items.iter().position(|it| it.media_key == k))
+                        .unwrap_or(0) as i32;
+                    if grid_enter {
+                        let key = items[cur.rem_euclid(items.len() as i32) as usize].media_key.clone();
+                        self.grid_focus = Some(key.clone());
+                        self.open_viewer(&key);
+                    } else if let Some(step) = grid_nav {
+                        let delta = match step {
+                            1000 => cols,
+                            -1000 => -cols,
+                            other => other,
+                        };
+                        let next = (cur + delta).clamp(0, items.len() as i32 - 1) as usize;
+                        let key = items[next].media_key.clone();
+                        self.grid_focus = Some(key.clone());
+                        // reuse the jump-to-photo anchor: scrolls + prewarms
+                        self.scroll_anchor = Some(key);
+                    }
+                }
+            }
             if want_upload_pick {
                 self.upload_pick();
             }
@@ -7182,6 +7224,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         if selected {
             painter.rect_stroke(cell, 3.0, Stroke::new(3.0_f32, RED));
         }
+        if self.grid_focus.as_deref() == Some(it.media_key.as_str()) {
+            painter.rect_stroke(cell.shrink(2.5), 3.0, Stroke::new(2.5_f32, INK));
+        }
         let mut tex_id = None;
         let thumb_img = {
             let guard = self.thumbs.lock().unwrap();
@@ -10774,6 +10819,8 @@ fn keys_card(ctx: &egui::Context) {
                 ("e", "archive / unarchive the selection"),
                 ("ctrl+wheel", "thumbnail size (grid)"),
                 ("esc", "close the viewer/card, clear the selection"),
+                ("arrows", "move grid focus (photos page)"),
+                ("enter", "open the focused photo"),
             ],
         ),
         (
