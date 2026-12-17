@@ -414,6 +414,26 @@ fn jpeg_orientation(bytes: &[u8]) -> Option<u16> {
     None
 }
 
+fn exif_orientation_from_jpeg(bytes: &[u8]) -> Option<u16> {
+    let at = find_subslice(bytes, b"Exif\0\0")?;
+    jpeg_orientation(&bytes[at..])
+}
+
+// Correct display orientation per EXIF tag 0x0112. No-op for 1/absent —
+// server renders that are already baked carry no EXIF or orientation 1.
+fn apply_orientation(img: image::DynamicImage, orientation: u16) -> image::DynamicImage {
+    match orientation {
+        2 => img.fliph(),
+        3 => img.rotate180(),
+        4 => img.flipv(),
+        5 => img.fliph().rotate90(),
+        6 => img.rotate90(),
+        7 => img.fliph().rotate270(),
+        8 => img.rotate270(),
+        _ => img,
+    }
+}
+
 fn strip_jpeg_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return None;
@@ -8532,7 +8552,13 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 }),
             };
             if let Some(b) = bytes {
-                if let Some(img) = image::load_from_memory(&b).ok().map(|i| i.to_rgba8()) {
+                if let Some(img) = image::load_from_memory(&b).ok().map(|i| {
+                    let oriented = match exif_orientation_from_jpeg(&b) {
+                        Some(o) => apply_orientation(i, o),
+                        None => i,
+                    };
+                    oriented.to_rgba8()
+                }) {
                     let (w, h) = img.dimensions();
                     let ci = egui::ColorImage::from_rgba_unmultiplied(
                         [w as usize, h as usize],
@@ -14719,6 +14745,36 @@ mod autocomplete_tests {
         assert_eq!(dhash(&bright_right, [w, h]), dhash(&bright_right, [w, h]));
         assert_eq!(hamming(dhash(&flat, [w, h]), dhash(&flat, [w, h])), 0);
         assert_eq!(dhash(&flat, [4, 4]), 0);
+    }
+
+    #[test]
+    fn apply_orientation_rotates_and_flips() {
+        use image::GenericImageView as _;
+        let img = image::DynamicImage::new_rgb8(2, 1);
+        let r6 = apply_orientation(img.clone(), 6);
+        assert_eq!(r6.dimensions(), (1, 2));
+        let r8 = apply_orientation(img.clone(), 8);
+        assert_eq!(r8.dimensions(), (1, 2));
+        let r3 = apply_orientation(img.clone(), 3);
+        assert_eq!(r3.dimensions(), (2, 1));
+        let r1 = apply_orientation(img.clone(), 1);
+        assert_eq!(r1.dimensions(), (2, 1));
+        let r0 = apply_orientation(img, 0);
+        assert_eq!(r0.dimensions(), (2, 1));
+        // orientation sniffing on a synthetic APP1
+        let mut jpg: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x22];
+        jpg.extend_from_slice(b"Exif\0\0II");
+        jpg.extend_from_slice(&42u16.to_le_bytes());
+        jpg.extend_from_slice(&8u32.to_le_bytes());
+        jpg.extend_from_slice(&1u16.to_le_bytes());
+        jpg.extend_from_slice(&0x0112u16.to_le_bytes());
+        jpg.extend_from_slice(&3u16.to_le_bytes());
+        jpg.extend_from_slice(&1u32.to_le_bytes());
+        jpg.extend_from_slice(&6u16.to_le_bytes());
+        jpg.extend_from_slice(&[0, 0]);
+        jpg.extend_from_slice(&0u32.to_le_bytes());
+        assert_eq!(exif_orientation_from_jpeg(&jpg), Some(6));
+        assert_eq!(exif_orientation_from_jpeg(b"no exif here"), None);
     }
 
     #[test]

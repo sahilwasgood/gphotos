@@ -30,3 +30,8 @@ your needs. No feature is faked to look complete.
    your session token, it drops the cached session rather than reuse a stale one
    that would make every request fail. You may need to sign in again once you
    are back online.
+10. **Unsigned binaries (Windows/macOS)** — release binaries are not
+    code-signed. Windows SmartScreen: choose "More info → Run anyway".
+    macOS Gatekeeper: right-click the app/binary → Open → Open, once.
+    Linux tarballs run as-is. Checksums (SHA256SUMS per asset) let you
+    verify every download.
