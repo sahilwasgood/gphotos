@@ -1257,6 +1257,7 @@ struct App {
     show_storage: bool,
     hidden_nav: Vec<String>,
     motion_clip: Option<(String, PathBuf, f64)>,
+    motion_probe: bool,
     slideshow_secs: f64,
     slideshow_at: Instant,
     lib_busy: Arc<AtomicBool>,
@@ -1615,6 +1616,7 @@ impl App {
                 .map(|v| v.to_string())
                 .collect(),
             motion_clip: None,
+            motion_probe: setting("motion_probe", "1") != "0",
             slideshow_secs: setting("slideshow", "0")
                 .parse::<f64>()
                 .unwrap_or(0.0)
@@ -5456,6 +5458,31 @@ impl App {
                 .color(INK_SOFT),
             );
             ui.add_space(10.0);
+            let mut probe = self.motion_probe;
+            if ui
+                .checkbox(
+                    &mut probe,
+                    egui::RichText::new("Detect Motion Photo clips when a photo opens")
+                        .size(14.5)
+                        .color(INK),
+                )
+                .changed()
+            {
+                self.motion_probe = probe;
+                set_setting("motion_probe", if probe { "1" } else { "0" });
+            }
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "On: opening a photo downloads its original once in the background to \
+                     check for an embedded clip (positive and negative results are cached, \
+                     so it is only ever one download per photo). Off: never probes — \
+                     useful on metered connections.",
+                )
+                .size(13.0)
+                .color(INK_SOFT),
+            );
+            ui.add_space(10.0);
             ui.label(
                 egui::RichText::new("Sidebar entries").size(14.5).color(INK),
             );
@@ -8647,10 +8674,11 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             self.open_video(&it);
         } else {
             self.prewarm_stop();
-            // Motion Photo probe (background): download the original once,
+            // Motion Photo probe (background, switchable in Settings):
+            // download the original once,
             // extract any appended MP4 into the motion cache. Positive and
             // negative results are both cached so reopening is free.
-            {
+            if self.motion_probe {
                 let key3 = it.media_key.clone();
                 let thumb3 = it.thumb.clone();
                 let tx3 = self.tx.clone();
