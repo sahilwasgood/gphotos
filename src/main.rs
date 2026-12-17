@@ -7283,7 +7283,7 @@ impl App {
                     if ui.button("download .zip").clicked() {
                         self.lib_action("download-zip");
                     }
-                    if ui.button("stitch").clicked() {
+                    if ui.add_enabled(n >= 2, egui::Button::new("stitch")).clicked() {
                         self.lib_action("stitch");
                     }
                     if ui.button("open exports").clicked() {
