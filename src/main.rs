@@ -13936,6 +13936,10 @@ fn main() -> eframe::Result<()> {
     // --info <media key>… prints what Google says about an item: its real
     // timestamp, size, whether it takes quota space, and its quality.
     let argv: Vec<String> = std::env::args().collect();
+    if argv.iter().any(|a| a == "--version" || a == "-v" || a == "version") {
+        println!("gphotos {}", env!("CARGO_PKG_VERSION"));
+        std::process::exit(0);
+    }
     // --agent <command>: machine-readable JSON-lines for AI agents
     if let Some(code) = agent::run(&argv) {
         std::process::exit(code);
