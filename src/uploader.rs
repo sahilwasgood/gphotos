@@ -1506,6 +1506,16 @@ pub struct StateEntry {
     pub sha1: String,
     pub media_key: String,
     pub ts: i64,
+    pub mtime_ns: u64,
+}
+
+pub fn mtime_ns_of(path: &Path) -> u64 {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 pub fn sha1_hex(digest: &[u8; 20]) -> String {
@@ -1515,7 +1525,17 @@ pub fn sha1_hex(digest: &[u8; 20]) -> String {
 pub fn state_path() -> PathBuf {
     match std::env::var("PHOTODROP_STATE") {
         Ok(v) if !v.is_empty() => PathBuf::from(v),
-        _ => crate::config_dir().join("state.json"),
+        _ => {
+            // Shared with photodrop when its state file already exists, so
+            // both apps skip the same files. Legacy gphotos-app/state.json
+            // stays the fallback for gphotos-only installs.
+            let shared = crate::config_base().join("photodrop").join("state.json");
+            if shared.is_file() {
+                shared
+            } else {
+                crate::config_dir().join("state.json")
+            }
+        }
     }
 }
 
@@ -1537,6 +1557,7 @@ pub fn load_state_at(path: &Path) -> Vec<StateEntry> {
                         sha1: x.get("sha1")?.as_str()?.to_string(),
                         media_key: x.get("mediaKey")?.as_str()?.to_string(),
                         ts: x.get("ts").and_then(|t| t.as_i64()).unwrap_or(0),
+                        mtime_ns: x.get("mtimeNs").and_then(|t| t.as_u64()).unwrap_or(0),
                     })
                 })
                 .collect()
@@ -1551,7 +1572,7 @@ pub fn record_state_at(path: &Path, entry: &StateEntry) -> bool {
     let value = serde_json::json!({
         "entries": entries.iter().map(|e| serde_json::json!({
             "path": e.path, "size": e.size, "sha1": e.sha1,
-            "mediaKey": e.media_key, "ts": e.ts,
+            "mediaKey": e.media_key, "ts": e.ts, "mtimeNs": e.mtime_ns,
         })).collect::<Vec<_>>(),
     });
     crate::library::write_secret(path, &value.to_string())
@@ -1689,6 +1710,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
                             sha1: sha1_hex(&sha),
                             media_key: key.clone(),
                             ts: now_secs(),
+                            mtime_ns: mtime_ns_of(f),
                         };
                         record_state_at(&state_file, &entry);
                         state_entries.retain(|e| e.sha1 != entry.sha1);
