@@ -35,3 +35,7 @@ your needs. No feature is faked to look complete.
     macOS Gatekeeper: right-click the app/binary → Open → Open, once.
     Linux tarballs run as-is. Checksums (SHA256SUMS per asset) let you
     verify every download.
+11. **Motion clips** — opening a photo probes once for an embedded
+    Motion Photo clip (one original download; positive and negative
+    results are both cached). HEIC originals download as-is; "download
+    as JPEG" converts them when your ffmpeg can decode HEIC.
