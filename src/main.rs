@@ -8686,10 +8686,16 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             .join("gphotos-export");
         let _ = std::fs::create_dir_all(&dir);
         let dur = it.duration_ms as f64 / 1000.0;
-        let dest = if kind == "gif" {
-            dir.join(format!("{stem}.gif"))
-        } else {
-            dir.join(format!("{stem}-storyboard.png"))
+        let at = self
+            .vid
+            .as_ref()
+            .filter(|v| v.key == key)
+            .map(|v| v.pos())
+            .unwrap_or(0.0);
+        let dest = match kind {
+            "gif" => dir.join(format!("{stem}.gif")),
+            "frame" => dir.join(format!("{stem}-frame.jpg")),
+            _ => dir.join(format!("{stem}-storyboard.png")),
         };
         let tx = self.tx.clone();
         let kind_s = kind.to_string();
@@ -8705,6 +8711,10 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                     "[0:v] fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
                     "-loop", "0",
                 ]);
+            } else if kind_s == "frame" {
+                cmd.arg("-ss").arg(format!("{at:.3}"));
+                cmd.arg("-i").arg(&input);
+                cmd.args(["-frames:v", "1", "-q:v", "2"]);
             } else {
                 cmd.arg("-i").arg(&input);
                 let fps = if dur > 0.0 { 9.0 / dur } else { 0.2 };
@@ -8718,7 +8728,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             let ok = cmd.status().map(|st| st.success()).unwrap_or(false);
             let _ = tx.send(Msg::Toast {
                 msg: if ok {
-                    format!("saved {} to {}", if kind_s == "gif" { "GIF (first 5 s)" } else { "storyboard" }, dest.display())
+                    format!("saved {} to {}", match kind_s.as_str() { "gif" => "GIF (first 5 s)", "frame" => "frame", _ => "storyboard" }, dest.display())
                 } else {
                     "the export failed — the video may not have finished loading".into()
                 },
@@ -9835,6 +9845,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 word(ui, if v_locked { "unlock" } else { "lock" }, "vid_lock", 19, &mut act);
                 word(ui, "make GIF", "vid_gif", 22, &mut act);
                 word(ui, "storyboard", "vid_sb", 23, &mut act);
+                word(ui, "save frame", "vid_frame", 24, &mut act);
                 if self.viewer_confirm_del {
                     word(ui, "YES, delete", "vid_del_yes", 20, &mut act);
                 } else {
@@ -9905,6 +9916,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             Some((19, _)) => self.viewer_act(if self.current_lib_view() == "locked" { "unlock" } else { "lock" }),
             Some((22, _)) => self.export_video_derivative("gif"),
             Some((23, _)) => self.export_video_derivative("storyboard"),
+            Some((24, _)) => self.export_video_derivative("frame"),
             Some((20, _)) => {
                 self.viewer_confirm_del = false;
                 self.viewer_act("delforever");
