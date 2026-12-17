@@ -833,6 +833,12 @@ pub fn fife_cookie_header() -> String {
     if !g.1.is_empty() && g.0.elapsed() < Duration::from_secs(600) {
         return g.1.clone();
     }
+    // The selected account's cookies must win name collisions across
+    // browser profiles, or the fife CDN answers 403 for its items.
+    let jar = crate::setting("selected_jar", "");
+    if !jar.is_empty() {
+        std::env::set_var("GPHOTOS_PREFERRED_JAR", &jar);
+    }
     let script = super::app_root().join("fifecookies.py");
     let v = run_python_script(&script)
         .map(|s| s.trim().replace('\n', "; "))

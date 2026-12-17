@@ -168,6 +168,28 @@ class CookieJarTest(unittest.TestCase):
 
         self.assertEqual(text.splitlines(), ["SID=sid-jar2", "SHARED=fife-shared"])
 
+    def test_fifecookies_preferred_jar_wins_collisions(self):
+        db1, db2 = self.brave_pair()
+
+        def dump(db, label):
+            if db == db1:
+                return [("SID", "sid-jar1", ".google.com"),
+                        ("OSID", "osid-jar1", ".photos.fife.usercontent.google.com")]
+            return [("SID", "sid-jar2", ".google.com"),
+                    ("OSID", "osid-jar2", ".photos.fife.usercontent.google.com")]
+
+        # preferred jar enumerated FIRST: without preference jar2 would win
+        sources = [
+            ("brave|Brave-Origin/Profile 1|Network/Cookies", db2, "Brave Safe Storage"),
+            ("brave|Brave-Origin/Default|Cookies", db1, "Brave Safe Storage"),
+        ]
+        with mock.patch.object(gcookies, "cookie_sources", lambda home=None, **kw: sources, create=True),              mock.patch.object(fifecookies, "dump", dump),              mock.patch.dict(os.environ, {"GPHOTOS_PREFERRED_JAR": "brave|Brave-Origin/Default|Cookies"}):
+            text = self.run_main(fifecookies)
+
+        self.assertIn("SID=sid-jar1", text)
+        self.assertIn("OSID=osid-jar1", text)
+        self.assertNotIn("sid-jar2", text)
+
     def test_windows_paths_use_localappdata_and_appdata(self):
         local = os.path.join(self.home, "Local")
         roaming = os.path.join(self.home, "Roaming")

@@ -82,6 +82,13 @@ def main(home=None, os_name=None, env=None, stderr=None):
     base, fife = {}, {}
     warned = False
     sources = gcookies.cookie_sources(home, os_name=os_name, env=env)
+    # The selected account's jar must win name collisions (SID/OSID pairs
+    # from other profiles would 403 the fife CDN): process it last.
+    env_map = os.environ if env is None else env
+    preferred = env_map.get("GPHOTOS_PREFERRED_JAR", "")
+    if preferred:
+        seg = preferred.split("|")[1] if preferred.count("|") >= 2 else ""
+        sources.sort(key=lambda s: s[0] == preferred or (seg and seg in s[1]))
     for jar, db, key_label in sources:
         if key_label is None:
             continue  # Firefox plaintext DBs have no encrypted OSID pair
