@@ -10862,6 +10862,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 if ui.button("save rotated copy").clicked() {
                                     self.save_rotated_copy(&item);
                                 }
+                                if ui.button("copy media key").clicked() {
+                                    let _ = copy_text_to_clipboard(&item.media_key);
+                                }
                                 // camera / place / owner / source, from the item's
                                 // own detail record (fDcn4b)
                                 let ext = self.viewer_ext.lock().unwrap().clone();
