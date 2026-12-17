@@ -15,6 +15,8 @@ gphotos --agent info --keys AF1QipABC,AF1QipDEF
 gphotos --agent quota
 gphotos --agent albums
 gphotos --agent album --key AAK-123 --limit 50
+gphotos --agent download --keys K1,K2 --out ~/exports --allow-write          # originals; keys must appear in the first pages of recent/archive/favorites/trash
+gphotos --agent download --keys K1 --clean --allow-write                     # JPEGs with EXIF/GPS stripped
 gphotos --agent things
 gphotos --agent links
 ```

@@ -89,6 +89,28 @@ fn dedup_keys(s: &library::Session, media_keys: &[String]) -> Vec<String> {
     }).collect()
 }
 
+// Resolve media keys to full items (with thumb URLs) via the same
+// first-page scans dedup_keys uses. Keys outside those pages are reported
+// missing rather than guessed at.
+fn find_items(s: &library::Session, media_keys: &[String]) -> Vec<library::MediaItem> {
+    let want: std::collections::HashSet<&str> = media_keys.iter().map(|k| k.as_str()).collect();
+    let mut found = Vec::new();
+    for view in 1..=4u8 {
+        let page = match view {
+            1 => library::recent(s, None),
+            2 => library::archive(s, None),
+            3 => library::favorites(s, None),
+            _ => library::trash(s, None),
+        };
+        for it in page.0 {
+            if want.contains(it.media_key.as_str()) {
+                found.push(it);
+            }
+        }
+    }
+    found
+}
+
 fn write_allowed(args: &[String]) -> bool {
     std::env::var("GPHOTOS_AGENT_WRITE").map(|v| v == "1").unwrap_or(false)
         || args.iter().any(|a| a == "--allow-write")
@@ -236,6 +258,53 @@ fn dispatch(s: &library::Session, command: &str, argv: &[String]) -> i32 {
             };
             if done { ok(command, json!({"changed": dk.len()})) } else { err(command, "RPC failed") }
         }
+        "download" => {
+            if !write_allowed(argv) { return err(command, "write disabled — set GPHOTOS_AGENT_WRITE=1 or pass --allow-write"); }
+            let k = keys(argv);
+            if k.is_empty() { return err(command, "missing --keys"); }
+            let clean = argv.iter().any(|a| a == "--clean");
+            let items = find_items(s, &k);
+            if items.is_empty() {
+                return err(command, "none of the keys were found in the first pages of recent/archive/favorites/trash");
+            }
+            let found_keys: std::collections::HashSet<&str> = items.iter().map(|i| i.media_key.as_str()).collect();
+            let missing: Vec<String> = k.iter().filter(|x| !found_keys.contains(x.as_str())).cloned().collect();
+            let dir = arg(argv, "--out").map(std::path::PathBuf::from)
+                .unwrap_or_else(|| {
+                    dirs::download_dir().unwrap_or_else(std::env::temp_dir).join("gphotos-export")
+                });
+            let _ = std::fs::create_dir_all(&dir);
+            let infos = library::bulk_info(s, &k);
+            let mut used = std::collections::HashSet::new();
+            let (mut saved, mut failed) = (Vec::new(), Vec::new());
+            for it in &items {
+                let raw = infos.iter().find(|b| b.media_key == it.media_key)
+                    .map(|b| b.filename.as_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or(it.media_key.as_str());
+                let unique = crate::export_filename(raw, &it.media_key, it.is_video, &mut used);
+                let suffix = if it.is_video { "=dv" } else { "=d" };
+                let got = crate::fetch_media(&it.thumb, &library::fife_cookie_header(), suffix)
+                    .filter(|b| !b.is_empty());
+                match got {
+                    Some(bytes) => {
+                        let bytes = if clean && !it.is_video {
+                            crate::strip_jpeg_metadata(&bytes).unwrap_or(bytes)
+                        } else {
+                            bytes
+                        };
+                        let dest = dir.join(&unique);
+                        if std::fs::write(&dest, bytes).is_ok() {
+                            saved.push(dest.to_string_lossy().into_owned());
+                        } else {
+                            failed.push(it.media_key.clone());
+                        }
+                    }
+                    None => failed.push(it.media_key.clone()),
+                }
+            }
+            ok(command, json!({"saved": saved, "failed": failed, "missing": missing, "dir": dir.to_string_lossy(), "clean": clean}))
+        }
         "create-album" => {
             if !write_allowed(argv) { return err(command, "write disabled — set GPHOTOS_AGENT_WRITE=1 or pass --allow-write"); }
             let name = match arg(argv, "--name") { Some(n) => n, None => return err(command, "missing --name") };
@@ -286,7 +355,7 @@ pub fn run(argv: &[String]) -> Option<i32> {
                 "commands": [
                     "status", "list", "find", "info", "quota", "albums", "album", "things", "links",
                     "favorite", "trash", "restore", "archive", "unarchive", "lock", "unlock",
-                    "create-album", "share", "delete-forever"
+                    "create-album", "share", "download", "delete-forever"
                 ],
                 "write_gate": "set GPHOTOS_AGENT_WRITE=1 or pass --allow-write",
                 "note": "read commands are always safe; write commands mutate your Google Photos account",
