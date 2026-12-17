@@ -966,6 +966,8 @@ struct App {
     // coming back from the viewer: the grid scrolls to the item you were on
     scroll_anchor: Option<String>,
     grid_focus: Option<String>,
+    popup_uploaded: std::collections::HashSet<(String, u64)>,
+    popup_state_at: Option<Instant>,
     // jump-to-date: the second a typed date resolves to, waiting for its page
     jump_target: Option<i64>,
     jump_open: bool,
@@ -1253,6 +1255,8 @@ impl App {
             locked_in_ui: setting("locked_in_ui", "0") != "0",
             scroll_anchor: None,
             grid_focus: None,
+            popup_uploaded: Default::default(),
+            popup_state_at: None,
             jump_target: None,
             jump_open: std::env::var("GPHOTOS_JUMPDATE").is_ok(),
             jump_text: std::env::var("GPHOTOS_JUMPTEXT").unwrap_or_default(),
@@ -5085,6 +5089,15 @@ impl App {
             return;
         }
         self.ensure_albums_loaded();
+        // Preview marks: which staged files are already in the resume
+        // state (same path+size) — refreshed at most every 10 s.
+        if self.popup_state_at.map(|t| t.elapsed().as_secs() >= 10).unwrap_or(true) {
+            self.popup_uploaded = uploader::load_state_at(&uploader::state_path())
+                .into_iter()
+                .map(|e| (e.path, e.size))
+                .collect();
+            self.popup_state_at = Some(Instant::now());
+        }
         let mut open = true;
         let mut start = false;
         let mut cancel = false;
@@ -5107,7 +5120,13 @@ impl App {
                                 .unwrap_or_else(|| p.to_string_lossy().into_owned());
                             let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
                             ui.label(egui::RichText::new(truncate(&name, 48)).size(12.5));
-                            ui.label(egui::RichText::new(human_size(size)).size(11.5).color(INK_SOFT));
+                            if uploader::oversize_reason(p).is_some() {
+                                ui.label(egui::RichText::new(format!("{} · too large", human_size(size))).size(11.5).color(RED));
+                            } else if self.popup_uploaded.contains(&(p.to_string_lossy().into_owned(), size)) {
+                                ui.label(egui::RichText::new(format!("{} · already uploaded — will skip", human_size(size))).size(11.5).color(INK_SOFT));
+                            } else {
+                                ui.label(egui::RichText::new(human_size(size)).size(11.5).color(INK_SOFT));
+                            }
                             ui.end_row();
                             let _ = i;
                         }

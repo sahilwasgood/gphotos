@@ -1557,6 +1557,22 @@ pub fn record_state_at(path: &Path, entry: &StateEntry) -> bool {
     crate::library::write_secret(path, &value.to_string())
 }
 
+// Google Photos server-side size limits (photodrop parity): named reason
+// shown before upload instead of a late commit failure.
+pub fn oversize_reason(path: &Path) -> Option<&'static str> {
+    const PHOTO: &[&str] = &["avif","bmp","gif","heic","heif","ico","jpg","jpeg","png","tif","tiff","webp","cr2","cr3","nef","arw","orf","raf","rw2","pef","sr2","dng"];
+    const VIDEO: &[&str] = &["3gp","3g2","asf","avi","divx","m2t","m2ts","m4v","mkv","mmv","mod","mov","mp4","mpg","mpeg","mts","tod","wmv","ts","webm"];
+    let size = std::fs::metadata(path).map(|m| m.len()).ok()?;
+    let ext = path.extension()?.to_string_lossy().to_lowercase();
+    if VIDEO.contains(&ext.as_str()) && size > 10 * 1024 * 1024 * 1024 {
+        Some("video exceeds the Google Photos 10 GB limit")
+    } else if PHOTO.contains(&ext.as_str()) && size > 200 * 1024 * 1024 {
+        Some("photo exceeds the Google Photos 200 MB limit")
+    } else {
+        None
+    }
+}
+
 pub fn state_lookup(entries: &[StateEntry], sha1: &str, size: u64) -> Option<String> {
     entries
         .iter()
