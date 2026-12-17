@@ -9012,6 +9012,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             "gif" => dir.join(format!("{stem}.gif")),
             "frame" => dir.join(format!("{stem}-frame.jpg")),
             "compress" => dir.join(format!("{stem}-compressed.mp4")),
+            "audio" => dir.join(format!("{stem}.m4a")),
             _ => dir.join(format!("{stem}-storyboard.png")),
         };
         let tx = self.tx.clone();
@@ -9028,6 +9029,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                     "[0:v] fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
                     "-loop", "0",
                 ]);
+            } else if kind_s == "audio" {
+                cmd.arg("-i").arg(&input);
+                cmd.args(["-vn", "-c:a", "aac", "-b:a", "128k"]);
             } else if kind_s == "compress" {
                 cmd.arg("-i").arg(&input);
                 cmd.args([
@@ -9052,7 +9056,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             let ok = cmd.status().map(|st| st.success()).unwrap_or(false);
             let _ = tx.send(Msg::Toast {
                 msg: if ok {
-                    format!("saved {} to {}", match kind_s.as_str() { "gif" => "GIF (first 5 s)", "frame" => "frame", "compress" => "compressed copy", _ => "storyboard" }, dest.display())
+                    format!("saved {} to {}", match kind_s.as_str() { "gif" => "GIF (first 5 s)", "frame" => "frame", "compress" => "compressed copy", "audio" => "audio track", _ => "storyboard" }, dest.display())
                 } else {
                     "the export failed — the video may not have finished loading".into()
                 },
@@ -10202,6 +10206,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 word(ui, "storyboard", "vid_sb", 23, &mut act);
                 word(ui, "save frame", "vid_frame", 24, &mut act);
                 word(ui, "compress", "vid_compress", 25, &mut act);
+                word(ui, "extract audio", "vid_audio", 26, &mut act);
                 if self.viewer_confirm_del {
                     word(ui, "YES, delete", "vid_del_yes", 20, &mut act);
                 } else {
@@ -10274,6 +10279,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             Some((23, _)) => self.export_video_derivative("storyboard"),
             Some((24, _)) => self.export_video_derivative("frame"),
             Some((25, _)) => self.export_video_derivative("compress"),
+            Some((26, _)) => self.export_video_derivative("audio"),
             Some((20, _)) => {
                 self.viewer_confirm_del = false;
                 self.viewer_act("delforever");
