@@ -8727,6 +8727,57 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         });
     }
 
+    // kazexor Quick Rotate, desktop form: save a 90-degree-rotated copy of
+    // the original into the export folder (the cloud original is untouched).
+    fn save_rotated_copy(&self, it: &library::MediaItem) {
+        let key = it.media_key.clone();
+        let thumb = it.thumb.clone();
+        let raw = self
+            .bulk
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|(f, _)| f.clone())
+            .unwrap_or_else(|| key.clone());
+        let mut used = std::collections::HashSet::new();
+        let fname = export_filename(&raw, &key, false, &mut used);
+        let stem = fname.rsplit_once('.').map(|(x, _)| x.to_string()).unwrap_or(fname);
+        let dir = dirs::download_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("gphotos-export");
+        let _ = std::fs::create_dir_all(&dir);
+        let dest = dir.join(format!("{stem}-rotated.jpg"));
+        let tx = self.tx.clone();
+        thread::spawn(move || {
+            let Some(bytes) = fetch_media(&thumb, &library::fife_cookie_header(), "=d") else {
+                let _ = tx.send(Msg::Toast { msg: "rotate failed: could not download the original".into(), is_error: true });
+                return;
+            };
+            let src = std::env::temp_dir().join(format!("gphotos-rotate-{key}.bin"));
+            if std::fs::write(&src, &bytes).is_err() {
+                let _ = tx.send(Msg::Toast { msg: "rotate failed: could not stage the original".into(), is_error: true });
+                return;
+            }
+            let ok = std::process::Command::new("ffmpeg")
+                .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+                .arg(&src)
+                .args(["-vf", "transpose=1", "-frames:v", "1", "-q:v", "2"])
+                .arg(&dest)
+                .status()
+                .map(|st| st.success())
+                .unwrap_or(false);
+            let _ = std::fs::remove_file(&src);
+            let _ = tx.send(Msg::Toast {
+                msg: if ok {
+                    format!("saved rotated copy to {}", dest.display())
+                } else {
+                    "rotate failed — ffmpeg could not process this file".into()
+                },
+                is_error: !ok,
+            });
+        });
+    }
+
     fn play_motion_clip(&mut self, it: &library::MediaItem) {
         let Some((_, path, dur)) = self.motion_clip.clone() else { return };
         self.ctl_move = Instant::now();
@@ -10556,6 +10607,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                     && ui.button("play motion clip").clicked()
                                 {
                                     self.play_motion_clip(&item);
+                                }
+                                if ui.button("save rotated copy").clicked() {
+                                    self.save_rotated_copy(&item);
                                 }
                                 // camera / place / owner / source, from the item's
                                 // own detail record (fDcn4b)
