@@ -1374,6 +1374,21 @@ impl App {
                 filling.store(false, Ordering::Relaxed);
             });
         }
+        // Restore a staged upload queue from a previous run so closing the
+        // app mid-staging never loses the user's selection.
+        {
+            let saved = setting("upload_queue_paths", "");
+            let restored: Vec<PathBuf> = saved
+                .split('\u{1f}')
+                .filter(|l| !l.is_empty())
+                .map(PathBuf::from)
+                .filter(|p| p.is_file())
+                .collect();
+            if !restored.is_empty() {
+                app.upload_queue = restored;
+                app.upload_popup = true;
+            }
+        }
         app
     }
 
@@ -2886,6 +2901,7 @@ impl eframe::App for App {
         if !dropped.is_empty() {
             self.upload_queue.extend(dropped);
             self.upload_popup = true;
+            self.persist_upload_queue();
         }
         let mut want_keys: Option<bool> = None;
         self.hover_want = None;
@@ -4926,6 +4942,16 @@ impl App {
     }
 }
 
+    fn persist_upload_queue(&self) {
+        let joined = self
+            .upload_queue
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join("\u{1f}");
+        set_setting("upload_queue_paths", &joined);
+    }
+
     // stage chosen files in the review popup — nothing uploads until Start
     fn upload_pick(&mut self) {
         let files = picked_files(
@@ -4936,6 +4962,7 @@ impl App {
         if !files.is_empty() {
             self.upload_queue.extend(files.into_iter().map(std::path::PathBuf::from));
             self.upload_popup = true;
+            self.persist_upload_queue();
         }
     }
 
@@ -5027,6 +5054,7 @@ impl App {
             });
         if cancel {
             self.upload_queue.clear();
+            self.persist_upload_queue();
             self.upload_popup = false; self.album_fetch_tried = false; self.suggest_open = false;
         }
         if !open {
@@ -5039,6 +5067,7 @@ impl App {
         }
         if start && !self.upload_queue.is_empty() && self.start_upload() {
             self.upload_queue.clear();
+            self.persist_upload_queue();
             self.upload_popup = false; self.album_fetch_tried = false; self.suggest_open = false;
         }
     }
