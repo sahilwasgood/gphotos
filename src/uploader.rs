@@ -1573,6 +1573,12 @@ pub fn oversize_reason(path: &Path) -> Option<&'static str> {
     }
 }
 
+pub fn uploaded_today(entries: &[StateEntry]) -> usize {
+    let now = now_secs();
+    let day_start = now - now.rem_euclid(86400);
+    entries.iter().filter(|e| e.ts >= day_start).count()
+}
+
 pub fn state_lookup(entries: &[StateEntry], sha1: &str, size: u64) -> Option<String> {
     entries
         .iter()
@@ -1614,6 +1620,24 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
     } else {
         vec![]
     };
+    // Account-safety guard (photodrop parity): PHOTODROP_DAILY_CAP caps
+    // new uploads per UTC day, counted from the resume-state timestamps.
+    let daily_cap: usize = std::env::var("PHOTODROP_DAILY_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let mut cap_left: usize = usize::MAX;
+    if daily_cap > 0 && state_enabled {
+        let done_today = uploaded_today(&state_entries);
+        if done_today >= daily_cap {
+            let summary = serde_json::json!({
+                "total": files.len(), "succeeded": 0, "failed": files.len(), "skipped": 0,
+                "results": files.iter().map(|f| serde_json::json!({
+                    "path": f.to_string_lossy(), "success": false,
+                    "error": format!("daily cap reached: {done_today} upload(s) already recorded today (PHOTODROP_DAILY_CAP={daily_cap})"),
+                })).collect::<Vec<_>>(),
+            });
+            return (false, summary.to_string());
+        }
+        cap_left = daily_cap - done_today;
+    }
     let mut skipped = 0usize;
     let total_files = files.len();
     for (idx, f) in files.iter().enumerate() {
@@ -1642,9 +1666,21 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
             progress(idx + 1, total_files, f);
             continue;
         }
+        if cap_left == 0 {
+            failed += 1;
+            results.push(serde_json::json!({
+                "path": f.to_string_lossy(), "success": false,
+                "error": format!("daily cap reached (PHOTODROP_DAILY_CAP={daily_cap}) — remaining files not attempted"),
+            }));
+            progress(idx + 1, total_files, f);
+            continue;
+        }
         match upload_one(&cred, &mut cache, f, quality, model) {
             Ok(key) => {
                 succeeded += 1;
+                if cap_left != usize::MAX {
+                    cap_left = cap_left.saturating_sub(1);
+                }
                 if state_enabled {
                     if let Some(sha) = pre_sha {
                         let entry = StateEntry {
@@ -1652,7 +1688,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
                             size: std::fs::metadata(f).map(|m| m.len()).unwrap_or(0),
                             sha1: sha1_hex(&sha),
                             media_key: key.clone(),
-                            ts: 0,
+                            ts: now_secs(),
                         };
                         record_state_at(&state_file, &entry);
                         state_entries.retain(|e| e.sha1 != entry.sha1);
