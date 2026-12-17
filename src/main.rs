@@ -2842,6 +2842,86 @@ impl App {
                     .ok();
                     true
                 }
+                "stitch" => {
+                    // kazexor Stitcher: selected photos stacked vertically
+                    // into one tall JPEG (normalized to 1080 wide).
+                    let dir = dirs::download_dir()
+                        .unwrap_or_else(std::env::temp_dir)
+                        .join("gphotos-export");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let chosen: Vec<&library::MediaItem> = items
+                        .iter()
+                        .filter(|i| media.contains(&i.media_key) && !i.is_video)
+                        .take(9)
+                        .collect();
+                    if chosen.len() < 2 {
+                        tx.send(Msg::Toast {
+                            msg: "stitch needs at least 2 selected photos".into(),
+                            is_error: true,
+                        })
+                        .ok();
+                        false
+                    } else {
+                    let bulk = bulk_sh.lock().unwrap().clone();
+                    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+                    let mut temps: Vec<std::path::PathBuf> = Vec::new();
+                    let mut first_stem = String::new();
+                    let mut ok_all = true;
+                    for (i, it) in chosen.iter().enumerate() {
+                        let raw = bulk
+                            .get(&it.media_key)
+                            .map(|(f, _)| f.as_str())
+                            .unwrap_or(it.media_key.as_str());
+                        let unique = export_filename(raw, &it.media_key, false, &mut used);
+                        if i == 0 {
+                            first_stem = unique.rsplit_once('.').map(|(x, _)| x.to_string()).unwrap_or(unique.clone());
+                        }
+                        let tmp = std::env::temp_dir().join(format!("gphotos-stitch-{}-{i}.bin", it.media_key));
+                        let got = fetch_media(&it.thumb, &library::fife_cookie_header(), "=d")
+                            .filter(|b| !b.is_empty());
+                        match got {
+                            Some(bytes) if std::fs::write(&tmp, &bytes).is_ok() => temps.push(tmp),
+                            _ => {
+                                ok_all = false;
+                                break;
+                            }
+                        }
+                    }
+                    let dest = dir.join(format!("{first_stem}-stitched.jpg"));
+                    let mut stitched = false;
+                    if ok_all && temps.len() >= 2 {
+                        let mut cmd = std::process::Command::new("ffmpeg");
+                        cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+                        for t in &temps {
+                            cmd.arg("-i").arg(t);
+                        }
+                        let mut fc = String::new();
+                        for i in 0..temps.len() {
+                            fc.push_str(&format!("[{i}:v]scale=1080:-2[v{i}];"));
+                        }
+                        fc.push_str(&format!("[v0][v1]vstack=inputs=2[s1]"));
+                        for i in 2..temps.len() {
+                            fc.push_str(&format!(";[s{}][v{i}]vstack=inputs=2[s{}]", i - 1, i));
+                        }
+                        let last = format!("s{}", temps.len() - 1);
+                        cmd.args(["-filter_complex", &fc, "-map", &format!("[{last}]"), "-frames:v", "1", "-q:v", "2"]).arg(&dest);
+                        stitched = cmd.status().map(|st| st.success()).unwrap_or(false) && dest.is_file();
+                    }
+                    for t in &temps {
+                        let _ = std::fs::remove_file(t);
+                    }
+                    tx.send(Msg::Toast {
+                        msg: if stitched {
+                            format!("stitched {} photos into {}", temps.len(), dest.display())
+                        } else {
+                            "stitch failed — could not download or process the selection".into()
+                        },
+                        is_error: !stitched,
+                    })
+                    .ok();
+                    stitched
+                    }
+                }
                 "download-zip" => {
                     // kazexor Clean-EXIF Album ZIP: one archive, JPEGs
                     // stripped of EXIF/GPS, everything else original.
@@ -2973,7 +3053,7 @@ impl App {
             }
             // the download arm reports its own totals and does not change the
             // library, so a generic success toast + refresh would be noise
-            if action != "download" && action != "download-clean" && action != "download-zip" && action != "download-jpeg" {
+            if action != "download" && action != "download-clean" && action != "download-zip" && action != "download-jpeg" && action != "stitch" {
                 let _ = tx.send(Msg::Toast {
                     msg: if ok {
                         format!("done: {} item(s) — refreshing…", sel.len())
@@ -7202,6 +7282,9 @@ impl App {
                     }
                     if ui.button("download .zip").clicked() {
                         self.lib_action("download-zip");
+                    }
+                    if ui.button("stitch").clicked() {
+                        self.lib_action("stitch");
                     }
                     if ui.button("open exports").clicked() {
                         let dir = dirs::download_dir()
