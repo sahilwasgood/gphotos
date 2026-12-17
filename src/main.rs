@@ -1306,6 +1306,7 @@ struct App {
     charged: Arc<Mutex<std::collections::HashSet<String>>>,
     hog_min_mb: String,
     hog_max_mb: String,
+    hog_asc: bool,
     // what the storage page measured, once the whole library has been read
     hog_stats: Option<library::StorageStats>,
     // the measured list, kept so opening "biggest items" is instant after boot
@@ -1726,6 +1727,7 @@ impl App {
             charged: Arc::new(Mutex::new(std::collections::HashSet::new())),
             hog_min_mb: String::new(),
             hog_max_mb: String::new(),
+            hog_asc: false,
             hog_stats: None,
             all_items: Arc::new(Mutex::new(vec![])),
             filter_bits: 0,
@@ -7670,17 +7672,24 @@ impl App {
                             })
                             .cloned()
                             .collect();
+                        let asc = self.hog_asc;
                         hog_rows.sort_by(|a, b| {
-                            sizes_map
-                                .get(&b.media_key)
-                                .copied()
-                                .unwrap_or(0)
-                                .cmp(&sizes_map.get(&a.media_key).copied().unwrap_or(0))
+                            let (x, y) = (
+                                sizes_map.get(&a.media_key).copied().unwrap_or(0),
+                                sizes_map.get(&b.media_key).copied().unwrap_or(0),
+                            );
+                            if asc { x.cmp(&y) } else { y.cmp(&x) }
                         });
                         let total: u64 = hog_rows.iter().map(|i| *sizes_map.get(&i.media_key).unwrap_or(&0)).sum();
                         ui.horizontal_wrapped(|ui| {
+                            if ui
+                                .button(if self.hog_asc { "smallest first" } else { "biggest first" })
+                                .clicked()
+                            {
+                                self.hog_asc = !self.hog_asc;
+                            }
                             ui.label(egui::RichText::new(format!(
-                                "biggest first — {} of {} items · {}",
+                                "{} of {} items · {}",
                                 hog_rows.len(),
                                 self.hog_stats.as_ref().map(|s| s.total_n).unwrap_or(hog_rows.len()),
                                 library::human(total)
