@@ -1643,7 +1643,12 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
     };
     // Account-safety guard (photodrop parity): PHOTODROP_DAILY_CAP caps
     // new uploads per UTC day, counted from the resume-state timestamps.
-    let daily_cap: usize = std::env::var("PHOTODROP_DAILY_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let daily_cap: usize = std::env::var("PHOTODROP_DAILY_CAP")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| *n > 0)
+        .or_else(|| crate::setting("daily_cap", "0").trim().parse().ok())
+        .unwrap_or(0);
     let mut cap_left: usize = usize::MAX;
     if daily_cap > 0 && state_enabled {
         let done_today = uploaded_today(&state_entries);

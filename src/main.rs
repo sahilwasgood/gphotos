@@ -1383,6 +1383,7 @@ struct App {
     upload_progress: Option<(usize, usize)>,
     last_upload_done: Option<Instant>,
     error_count: usize,
+    daily_cap_text: String,
     last_error: Option<String>,
     album_fetch_tried: bool,
     suggest_open: bool,
@@ -1674,6 +1675,7 @@ impl App {
             upload_progress: None,
             last_upload_done: None,
             error_count: 0,
+            daily_cap_text: setting("daily_cap", "0"),
             last_error: None,
             album_fetch_tried: false,
             suggest_open: false,
@@ -5554,6 +5556,27 @@ impl App {
                 ui.add_space(8.0);
             }
             ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Daily upload cap (0 = none):").size(13.0).color(INK));
+                let edit = ui.add(
+                    egui::TextEdit::singleline(&mut self.daily_cap_text).desired_width(70.0),
+                );
+                if edit.lost_focus() {
+                    let v: usize = self.daily_cap_text.trim().parse().unwrap_or(0);
+                    self.daily_cap_text = v.to_string();
+                    set_setting("daily_cap", &v.to_string());
+                }
+            });
+            ui.label(
+                egui::RichText::new(
+                    "Account-safety guardrail: native uploads stop for the day once this many \
+                     new files are recorded (UTC). PHOTODROP_DAILY_CAP in the environment wins \
+                     over this setting.",
+                )
+                .size(12.5)
+                .color(INK_SOFT),
+            );
+            ui.add_space(6.0);
             pick = ui
                 .add_enabled(
                     uploader_on,
