@@ -87,11 +87,12 @@ Terminal uploads without the GUI? That's
 | Area | Details |
 |---|---|
 | Timeline | Month rail sized by items per month; click or drag to jump, double-click a month to filter to that year. |
-| Video | Native ffmpeg playback with seek, hover previews, per-file resume and mute. |
+| Video | Native ffmpeg playback with seek, hover previews, per-file resume (Never/Ask/Always) and mute. |
 | Find | Google search plus `file:` search over filenames and captions; combinable local filters (videos, large files, duplicates, bursts, year chips). |
 | Albums | Create, delete, share links, copy links, browse shared albums and links. |
-| Storage | Quota, biggest-items report, per-type and per-year breakdown, "make free" workflow. |
-| Manage | Multi-select, keyboard triage (F/E/Delete), undo, caption and date editing, CSV metadata export, original downloads. |
+| Storage | Quota, biggest-items report, per-type and per-year breakdown, "make free" workflow, plus a local "Your library, wrapped" recap. |
+| Manage | Multi-select, keyboard triage (F/E/Delete), undo, caption and date editing, CSV metadata export, original downloads — plus clean copies (EXIF/GPS stripped), clean ZIP archives, HEIC→JPEG downloads, rotated copies, and a color palette in the Info panel. |
+| Viewer extras | Motion Photo clips play in-place; videos export a 5 s GIF, a 3×3 storyboard, a saved frame, or a compressed copy; bursts mark the sharpest shot; duplicates review groups edit clones and near-identical frames. |
 | Accounts | Switch browser profiles, add, hide/restore, log out one or all, locked folder. |
 | Places | Real Google groups such as birthdays and cities. |
 | Agents | JSON-lines CLI (`gphotos --agent …`) with read commands and gated writes — see [AGENT.md](AGENT.md). |
