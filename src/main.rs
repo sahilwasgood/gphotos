@@ -2906,6 +2906,40 @@ impl eframe::App for App {
             self.upload_popup = true;
             self.persist_upload_queue();
         }
+        // Drag-over overlay (Photos/Drive pattern): while files hover over
+        // the window, dim everything and say where they will land. The
+        // env flag exists only so screenshot tests can force the state.
+        let dragging = ctx.input(|i| !i.raw.hovered_files.is_empty())
+            || std::env::var("GPHOTOS_FORCE_DROP_OVERLAY").is_ok();
+        if dragging {
+            let rect = ctx.screen_rect();
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Foreground,
+                egui::Id::new("drop_overlay"),
+            ));
+            painter.rect_filled(rect, 0.0, Color32::from_black_alpha(150));
+            let album = self.upload_album.trim();
+            let text = if album.is_empty() {
+                "Drop to upload — you\u{2019}ll review before anything uploads".to_string()
+            } else {
+                format!("Drop to upload to \u{201c}{album}\u{201d} — you\u{2019}ll review before anything uploads")
+            };
+            let font = egui::FontId::proportional(22.0);
+            let galley = painter.layout_no_wrap(text, font, Color32::WHITE);
+            let bubble = Rect::from_min_size(
+                Pos2::new(
+                    rect.center().x - galley.size().x * 0.5 - 24.0,
+                    rect.center().y - galley.size().y * 0.5 - 16.0,
+                ),
+                Vec2::new(galley.size().x + 48.0, galley.size().y + 32.0),
+            );
+            painter.rect_filled(bubble, 14.0, INK);
+            painter.galley(
+                Pos2::new(bubble.left() + 24.0, bubble.center().y - galley.size().y * 0.5),
+                galley,
+                Color32::WHITE,
+            );
+        }
         let mut want_keys: Option<bool> = None;
         self.hover_want = None;
         // ctrl+wheel over the grid resizes thumbnails, the way a file manager
@@ -5946,12 +5980,22 @@ impl App {
                             });
                         }
                     }
-                    if let Some((done, total)) = self.upload_progress {
-                        ui.label(
-                            egui::RichText::new(format!("Uploading {done}/{total}…"))
-                                .size(13.0)
-                                .color(INK_SOFT),
-                        );
+                    {
+                        let pill = if paused_now {
+                            Some("Paused".to_string())
+                        } else if self.busy.load(Ordering::Relaxed) {
+                            Some(match self.upload_progress {
+                                Some((done, total)) => format!("Backing up · {done}/{total}"),
+                                None => "Preparing upload…".to_string(),
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(pill) = pill {
+                            ui.label(
+                                egui::RichText::new(pill).size(13.0).color(INK_SOFT),
+                            );
+                        }
                     }
                     // Local filename suggestions under the search box:
                     // prefix matches first, click runs a file: search.
