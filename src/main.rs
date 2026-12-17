@@ -6716,7 +6716,7 @@ impl App {
                     ui.add_space(14.0);
                     let search_box = ui.add(
                         egui::TextEdit::singleline(&mut self.lib_search)
-                            .hint_text("search photos, people, places… · file:name -exclude · size:50mb for local facets")
+                            .hint_text("search photos, people, places… · file:name -exclude · size:>50mb / size:<50mb")
                             .desired_width(300.0),
                     );
                     let enter = ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
@@ -7678,7 +7678,7 @@ impl App {
                                 .cmp(&sizes_map.get(&a.media_key).copied().unwrap_or(0))
                         });
                         let total: u64 = hog_rows.iter().map(|i| *sizes_map.get(&i.media_key).unwrap_or(&0)).sum();
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(egui::RichText::new(format!(
                                 "biggest first — {} of {} items · {}",
                                 hog_rows.len(),
