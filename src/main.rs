@@ -15027,6 +15027,31 @@ mod autocomplete_tests {
         let end = zip.len() - 22;
         assert_eq!(u16::from_le_bytes([zip[end + 8], zip[end + 9]]), 2);
         assert_eq!(u16::from_le_bytes([zip[end + 10], zip[end + 11]]), 2);
+        // full parse-back: end record -> central directory -> local headers
+        let u16 = |i: usize| u16::from_le_bytes([zip[i], zip[i + 1]]) as usize;
+        let u32v = |i: usize| u32::from_le_bytes(zip[i..i + 4].try_into().unwrap()) as usize;
+        let (cd_count, cd_size, cd_off) = (u16(end + 10), u32v(end + 12), u32v(end + 16));
+        assert_eq!(cd_count, 2);
+        let mut p = cd_off;
+        let mut names = Vec::new();
+        for _ in 0..cd_count {
+            assert_eq!(&zip[p..p + 4], b"PK\x01\x02");
+            let crc = u32v(p + 16);
+            let nlen = u16(p + 28);
+            let name = String::from_utf8_lossy(&zip[p + 46..p + 46 + nlen]).into_owned();
+            let local = u32v(p + 42);
+            assert_eq!(&zip[local..local + 4], b"PK\x03\x04");
+            assert_eq!(u32v(local + 14), crc);
+            let ln = u16(local + 26);
+            assert_eq!(&zip[local + 30..local + 30 + ln], name.as_bytes());
+            let data_len = u32v(local + 18);
+            let data = &zip[local + 30 + ln..local + 30 + ln + data_len];
+            assert_eq!(crc32(data) as u32, crc as u32);
+            names.push(name);
+            p += 46 + nlen;
+        }
+        assert_eq!(p, cd_off + cd_size);
+        assert_eq!(names, vec!["a.jpg".to_string(), "sub/b.bin".to_string()]);
         // empty zip is just the end record
         let empty = build_zip(&[], 0);
         assert_eq!(empty.len(), 22);
