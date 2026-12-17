@@ -565,6 +565,37 @@ fn motion_cache_dir() -> PathBuf {
     }
 }
 
+// 64-bit difference hash from a thumbnail: 9x8 luminance samples, bit set
+// when a sample beats its right neighbor. Near-identical scenes land
+// within a few bits of each other (report-only dupes aid, never auto-delete).
+fn dhash(pixels: &[Color32], size: [usize; 2]) -> u64 {
+    let (w, h) = (size[0], size[1]);
+    if w < 9 || h < 8 || pixels.len() < w * h {
+        return 0;
+    }
+    let lum = |x: usize, y: usize| -> u32 {
+        let c = pixels[y * w + x].to_array();
+        c[0] as u32 * 299 + c[1] as u32 * 587 + c[2] as u32 * 114
+    };
+    let mut hash: u64 = 0;
+    for gy in 0..8 {
+        let y = gy * (h - 1) / 7;
+        for gx in 0..8 {
+            let x0 = gx * (w - 1) / 8;
+            let x1 = (gx + 1) * (w - 1) / 8;
+            hash <<= 1;
+            if lum(x0, y) > lum(x1, y) {
+                hash |= 1;
+            }
+        }
+    }
+    hash
+}
+
+fn hamming(a: u64, b: u64) -> u32 {
+    (a ^ b).count_ones()
+}
+
 // Edit-clone filename normalization for the dupes review: "IMG_1 (1).jpg",
 // "IMG_1~2.jpg" and "IMG_1 copy.jpg" are the same shot as "IMG_1.jpg".
 fn clone_base_name(name: &str) -> String {
@@ -2208,10 +2239,23 @@ impl App {
 
     // "file:xxx" searches the filenames/captions we already measured locally;
     // everything else goes to Google's own search RPC
-    fn run_search(&self, q: &str) {
+    fn run_search(&mut self, q: &str) {
         let q = q.trim();
         if let Some(rest) = q.strip_prefix("file:").or_else(|| q.strip_prefix("filename:")) {
             self.fetch_lib(format!("filename:{}", rest.trim()));
+        } else if let Some(rest) = q.strip_prefix("size:") {
+            // local facet: biggest items above N MB (needs the size scan)
+            let v: String = rest.trim().trim_start_matches('>').to_lowercase();
+            let mb = v.strip_suffix("gb").map(|n| (n, 1024.0))
+                .or_else(|| v.strip_suffix("mb").map(|n| (n, 1.0)))
+                .or_else(|| v.strip_suffix('m').map(|n| (n, 1.0)))
+                .unwrap_or((v.as_str(), 1.0));
+            if let Ok(n) = mb.0.trim().parse::<f64>() {
+                self.hog_min_mb = format!("{}", (n * mb.1) as i64);
+                self.fetch_lib("hogs".into());
+            } else {
+                self.fetch_lib(format!("search:{}", q));
+            }
         } else {
             self.fetch_lib(format!("search:{}", q));
         }
@@ -2261,6 +2305,7 @@ impl App {
         let next_sh = self.lib_next.clone();
         let all_sh = self.all_items.clone();
         let bulk_sh = self.bulk.clone();
+        let thumbs_sh = self.thumbs.clone();
         let tx = self.tx.clone();
         let busy = self.lib_busy.clone();
         let sel = self.selected.clone();
@@ -2311,11 +2356,36 @@ impl App {
                         }
                     }
                 }
-                let keys: std::collections::HashSet<String> = groups
+                let mut keys: std::collections::HashSet<String> = groups
                     .into_values()
                     .filter(|v| v.len() > 1)
                     .flatten()
                     .collect();
+                // Perceptual pass over already-cached thumbnails only
+                // (report-only): bucket by dHash with the low 4 bits masked
+                // so near-identical scenes group together. Bounded scan.
+                {
+                    let thumbs = thumbs_sh.lock().unwrap();
+                    let mut buckets: std::collections::HashMap<u64, Vec<String>> = Default::default();
+                    let mut seen = 0usize;
+                    for it in all_sh.lock().unwrap().iter() {
+                        if seen >= 4000 {
+                            break;
+                        }
+                        if let Some(img) = thumbs.get(&it.media_key) {
+                            seen += 1;
+                            let h = dhash(&img.pixels, img.size);
+                            if h != 0 {
+                                buckets.entry(h & !0xFu64).or_default().push(it.media_key.clone());
+                            }
+                        }
+                    }
+                    for v in buckets.into_values() {
+                        if v.len() > 1 {
+                            keys.extend(v.iter().cloned());
+                        }
+                    }
+                }
                 let all = all_sh.lock().unwrap();
                 let mut hits: Vec<library::MediaItem> = all
                     .iter()
@@ -6432,7 +6502,7 @@ impl App {
                     ui.add_space(14.0);
                     let search_box = ui.add(
                         egui::TextEdit::singleline(&mut self.lib_search)
-                            .hint_text("search photos, people, places… · file:name -exclude for local")
+                            .hint_text("search photos, people, places… · file:name -exclude · size:50mb for local facets")
                             .desired_width(300.0),
                     );
                     let enter = ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
@@ -14631,6 +14701,24 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn dhash_distinguishes_gradient_direction() {
+        let (w, h) = (32usize, 24usize);
+        let bright_right: Vec<Color32> = (0..w * h)
+            .map(|i| { let v = ((i % w) * 8) as u8; Color32::from_rgb(v, v, v) })
+            .collect();
+        let bright_left: Vec<Color32> = (0..w * h)
+            .map(|i| { let v = (255 - (i % w) * 8) as u8; Color32::from_rgb(v, v, v) })
+            .collect();
+        let flat = vec![Color32::GRAY; w * h];
+        assert_eq!(dhash(&bright_right, [w, h]), 0);
+        assert_eq!(dhash(&bright_left, [w, h]), u64::MAX);
+        assert_eq!(hamming(dhash(&bright_right, [w, h]), dhash(&bright_left, [w, h])), 64);
+        assert_eq!(dhash(&bright_right, [w, h]), dhash(&bright_right, [w, h]));
+        assert_eq!(hamming(dhash(&flat, [w, h]), dhash(&flat, [w, h])), 0);
+        assert_eq!(dhash(&flat, [4, 4]), 0);
     }
 
     #[test]
