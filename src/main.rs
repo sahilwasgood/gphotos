@@ -3547,6 +3547,7 @@ impl eframe::App for App {
         let mut want_sel_action: Option<&str> = None;
         let mut want_select_all = false;
         let mut want_upload_pick = false;
+        let mut want_download_zip = false;
         let mut grid_nav: Option<i32> = None;
         let mut grid_enter = false;
         let mut want_pause_toggle = false;
@@ -3595,6 +3596,8 @@ impl eframe::App for App {
                         want_upload_pick = true;
                     } else if i.key_pressed(egui::Key::P) {
                         want_pause_toggle = true;
+                    } else if i.key_pressed(egui::Key::Z) {
+                        want_download_zip = true;
                     } else if i.key_pressed(egui::Key::ArrowRight) {
                         grid_nav = Some(1);
                     } else if i.key_pressed(egui::Key::ArrowLeft) {
@@ -3635,6 +3638,9 @@ impl eframe::App for App {
                         self.scroll_anchor = Some(key);
                     }
                 }
+            }
+            if want_download_zip {
+                self.lib_action("download-zip");
             }
             if want_upload_pick {
                 self.upload_pick();
@@ -11990,6 +11996,7 @@ fn keys_card(ctx: &egui::Context) {
                 ("f", "favourite / unfavourite the selection"),
                 ("e", "archive / unarchive the selection"),
                 ("u", "upload photos or videos (photos page)"),
+                ("z", "download the selection as a clean ZIP"),
                 ("p", "pause / resume uploads"),
                 ("ctrl+wheel", "thumbnail size (grid)"),
                 ("esc", "close the viewer/card, clear the selection"),
