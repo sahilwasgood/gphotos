@@ -185,6 +185,19 @@ fn dispatch(s: &library::Session, command: &str, argv: &[String]) -> i32 {
                 "key": a.key, "title": a.title, "count": a.count, "is_shared": a.is_shared,
             })).collect::<Vec<_>>(), "next_page_token": next}))
         }
+        "album" => {
+            let k = match arg(argv, "--key") {
+                Some(k) => k,
+                None => return err(command, "missing --key"),
+            };
+            let (items, next) = library::album_items(s, &k, arg(argv, "--page").as_deref());
+            if library::last_rpc_failed() { return rpc_fail(); }
+            let (items, next) = match limit(argv) {
+                Some(n) => (items.into_iter().take(n).collect::<Vec<_>>(), next),
+                None => (items, next),
+            };
+            ok(command, json!({"album_key": k, "data": items_json(&items, next)}))
+        }
         "things" => {
             let t = library::things(s);
             if library::last_rpc_failed() { return rpc_fail(); }
@@ -271,7 +284,7 @@ pub fn run(argv: &[String]) -> Option<i32> {
             "command": "help",
             "data": {
                 "commands": [
-                    "status", "list", "find", "info", "quota", "albums", "things", "links",
+                    "status", "list", "find", "info", "quota", "albums", "album", "things", "links",
                     "favorite", "trash", "restore", "archive", "unarchive", "lock", "unlock",
                     "create-album", "share", "delete-forever"
                 ],
