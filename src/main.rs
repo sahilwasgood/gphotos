@@ -327,6 +327,71 @@ fn creds_list_contains(out: &str, email: &str) -> bool {
             .any(|l| l == email)
 }
 
+// Edit-clone filename normalization for the dupes review: "IMG_1 (1).jpg",
+// "IMG_1~2.jpg" and "IMG_1 copy.jpg" are the same shot as "IMG_1.jpg".
+fn clone_base_name(name: &str) -> String {
+    let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+    let mut s = stem.trim().to_lowercase();
+    loop {
+        let before = s.clone();
+        let t = s.trim_end().to_string();
+        s = t.clone();
+        // trailing " (12)"
+        if s.ends_with(')') {
+            if let Some(i) = s.rfind('(') {
+                let inner = &s[i + 1..s.len() - 1];
+                if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit()) {
+                    s = s[..i].trim_end().to_string();
+                }
+            }
+        }
+        // trailing "~2"
+        if let Some(i) = s.rfind('~') {
+            let inner = &s[i + 1..];
+            if !inner.is_empty() && inner.bytes().all(|b| b.is_ascii_digit()) {
+                s = s[..i].trim_end().to_string();
+            }
+        }
+        // trailing " copy" / "_copy" / "-copy"
+        for suf in [" copy", "_copy", "-copy"] {
+            if let Some(stripped) = s.strip_suffix(suf) {
+                s = stripped.trim_end().to_string();
+            }
+        }
+        if s == before {
+            break;
+        }
+    }
+    s
+}
+
+// Six dominant colors by 4-bit-per-channel histogram over sampled pixels
+// (kazexor's Palette studio, desktop edition: thumbnails are already here).
+fn dominant_colors(pixels: &[Color32], max: usize) -> Vec<Color32> {
+    let mut buckets: std::collections::HashMap<(u8, u8, u8), (usize, u64, u64, u64)> = Default::default();
+    let step = (pixels.len() / 4096).max(1);
+    for px in pixels.iter().step_by(step) {
+        let [r, g, b, a] = px.to_array();
+        if a < 128 {
+            continue;
+        }
+        let e = buckets.entry((r >> 4, g >> 4, b >> 4)).or_default();
+        e.0 += 1;
+        e.1 += r as u64;
+        e.2 += g as u64;
+        e.3 += b as u64;
+    }
+    let mut rows: Vec<(usize, u64, u64, u64)> = buckets.into_values().collect();
+    rows.sort_by(|x, y| y.0.cmp(&x.0));
+    rows.truncate(max);
+    rows.iter()
+        .map(|(n, r, g, b)| {
+            let n = (*n).max(1) as u64;
+            Color32::from_rgb((r / n) as u8, (g / n) as u8, (b / n) as u8)
+        })
+        .collect()
+}
+
 // Local filename search terms: whitespace-separated, every positive term
 // must appear (filename or caption), `-term` excludes. No positive terms
 // matches everything not excluded.
@@ -1983,14 +2048,14 @@ impl App {
             }
             if view == "dupes" {
                 let bulk = bulk_sh.lock().unwrap();
-                let mut groups: std::collections::HashMap<(u64, i64), Vec<String>> =
+                let mut groups: std::collections::HashMap<(String, i64), Vec<String>> =
                     Default::default();
-                // group by (filename, timestamp) using the scan data we kept
+                // group by (edit-clone-normalized filename, timestamp)
                 for it in all_sh.lock().unwrap().iter() {
                     if let Some((name, _)) = bulk.get(&it.media_key) {
                         if !name.is_empty() {
                             groups
-                                .entry((crc32(name.as_bytes()), it.ts))
+                                .entry((clone_base_name(name), it.ts))
                                 .or_default()
                                 .push(it.media_key.clone());
                         }
@@ -9944,6 +10009,26 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 if item.w > 0 {
                                     ui.label(egui::RichText::new(format!("pixels: {} × {}", item.w, item.h)).color(Color32::WHITE));
                                 }
+                                {
+                                    let cols = self
+                                        .thumbs
+                                        .lock()
+                                        .unwrap()
+                                        .get(&item.media_key)
+                                        .map(|img| dominant_colors(&img.pixels, 6))
+                                        .unwrap_or_default();
+                                    if !cols.is_empty() {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("palette:").color(Color32::WHITE));
+                                            for c in cols {
+                                                let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), egui::Sense::hover());
+                                                let p = ui.painter_at(rect);
+                                                p.rect_filled(rect, 3.0, c);
+                                                p.rect_stroke(rect, 3.0, Stroke::new(1.0, Color32::from_white_alpha(120)));
+                                            }
+                                        });
+                                    }
+                                }
                                 // camera / place / owner / source, from the item's
                                 // own detail record (fDcn4b)
                                 let ext = self.viewer_ext.lock().unwrap().clone();
@@ -13923,6 +14008,28 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn clone_base_name_strips_edit_clone_suffixes() {
+        assert_eq!(clone_base_name("IMG_0001.jpg"), "img_0001");
+        assert_eq!(clone_base_name("IMG_0001 (1).jpg"), "img_0001");
+        assert_eq!(clone_base_name("IMG_0001~2.jpg"), "img_0001");
+        assert_eq!(clone_base_name("IMG_0001 copy.jpg"), "img_0001");
+        assert_eq!(clone_base_name("IMG_0001_copy (2).jpeg"), "img_0001");
+        assert_eq!(clone_base_name("noext"), "noext");
+        assert_eq!(clone_base_name("my (photo).jpg"), "my (photo)");
+    }
+
+    #[test]
+    fn dominant_colors_picks_majority_bucket() {
+        let mut px = vec![Color32::from_rgb(200, 30, 30); 90];
+        px.extend(vec![Color32::from_rgb(10, 10, 220); 10]);
+        let cols = dominant_colors(&px, 6);
+        assert_eq!(cols.len(), 2);
+        assert_eq!(cols[0], Color32::from_rgb(200, 30, 30));
+        assert!(dominant_colors(&[], 6).is_empty());
+        assert!(dominant_colors(&[Color32::TRANSPARENT], 6).is_empty());
     }
 
     #[test]
