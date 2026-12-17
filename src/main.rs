@@ -7271,22 +7271,22 @@ impl App {
                     if ui.button(if s_shared { "new link" } else { "share" }).clicked() {
                         self.lib_action("share");
                     }
-                    if ui.button("download originals").clicked() {
+                    if ui.button("download originals").on_hover_text("Exact original files (up to 200) into Downloads/gphotos-export").clicked() {
                         self.lib_action("download");
                     }
-                    if ui.button("clean copies").clicked() {
+                    if ui.button("clean copies").on_hover_text("Like originals, but JPEGs lose EXIF/GPS/camera metadata (orientation kept)").clicked() {
                         self.lib_action("download-clean");
                     }
-                    if ui.button("download as JPEG").clicked() {
+                    if ui.button("download as JPEG").on_hover_text("HEIC/HEIF converted to JPEG via ffmpeg; everything else copied as-is").clicked() {
                         self.lib_action("download-jpeg");
                     }
-                    if ui.button("download .zip").clicked() {
+                    if ui.button("download .zip").on_hover_text("One clean ZIP archive of the selection (JPEGs stripped), up to 200 items").clicked() {
                         self.lib_action("download-zip");
                     }
-                    if ui.add_enabled(n >= 2, egui::Button::new("stitch")).clicked() {
+                    if ui.add_enabled(n >= 2, egui::Button::new("stitch")).on_hover_text("Stack 2-9 selected photos vertically into one tall JPEG").clicked() {
                         self.lib_action("stitch");
                     }
-                    if ui.button("open exports").clicked() {
+                    if ui.button("open exports").on_hover_text("Open Downloads/gphotos-export in your file manager").clicked() {
                         let dir = dirs::download_dir()
                             .unwrap_or_else(std::env::temp_dir)
                             .join("gphotos-export");
