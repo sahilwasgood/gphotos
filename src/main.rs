@@ -5052,6 +5052,19 @@ impl App {
             .map(|(_, email)| email.clone())
             .unwrap_or_default();
         let album = self.upload_album.clone();
+        // An existing album with this exact name wins over creating a duplicate.
+        let album_target: Option<String> = if uploader::is_album_key(&album) {
+            Some(album.clone())
+        } else if album.is_empty() {
+            None
+        } else {
+            self.lib_albums
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|a| a.title.eq_ignore_ascii_case(album.trim()))
+                .map(|a| a.key.clone())
+        };
         let pause_flag = self.upload_paused.clone();
         let bin = std::env::var("GPHOTOS_GOTOHP")
             .unwrap_or_else(|_| gotohp_bin().to_string_lossy().into_owned());
@@ -5134,9 +5147,9 @@ impl App {
                     let (creds2, selected2) = uploader::load_store();
                     if let Some(cred2) = uploader::find_credential(&creds2, &account, &selected2).cloned() {
                         let mut cache2: Option<(String, i64)> = None;
-                        let album_res = if uploader::is_album_key(&album) {
+                        let album_res = if let Some(target_key) = &album_target {
                             keys.chunks(500)
-                                .try_for_each(|chunk| uploader::add_to_album(&cred2, &mut cache2, &album, chunk, "Pixel XL"))
+                                .try_for_each(|chunk| uploader::add_to_album(&cred2, &mut cache2, target_key, chunk, "Pixel XL"))
                                 .map(|_| album.clone())
                         } else {
                             let (first, rest) = keys.split_at(keys.len().min(500));
@@ -5853,6 +5866,24 @@ impl App {
                         .clicked()
                     {
                         self.upload_pick();
+                    }
+                    // Pause/resume is visible while an upload runs (or while
+                    // paused); the native loop checks it between files.
+                    let paused_now = self.upload_paused.load(Ordering::Relaxed);
+                    if paused_now || self.busy.load(Ordering::Relaxed) {
+                        let label = if paused_now { "Resume uploads" } else { "Pause uploads" };
+                        if ui.button(egui::RichText::new(label).size(15.0).strong()).clicked() {
+                            let now = !paused_now;
+                            self.upload_paused.store(now, Ordering::Relaxed);
+                            let _ = self.tx.send(Msg::Toast {
+                                msg: if now {
+                                    "uploads paused — press Resume or p to continue".into()
+                                } else {
+                                    "uploads resumed".into()
+                                },
+                                is_error: false,
+                            });
+                        }
                     }
                     // Local filename suggestions under the search box:
                     // prefix matches first, click runs a file: search.

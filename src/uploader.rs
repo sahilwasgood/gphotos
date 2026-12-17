@@ -1589,14 +1589,50 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
     let mut succeeded = 0usize;
     let mut failed = 0usize;
     let mut limiter = RateLimiter::new();
+    // Resume state: files already uploaded in an earlier run are skipped
+    // locally (path+size+SHA-1), no network call needed.
+    let state_enabled = std::env::var("PHOTODROP_NO_STATE").map(|v| v != "1").unwrap_or(true);
+    let state_file = state_path();
+    let mut state_entries: Vec<StateEntry> = if state_enabled {
+        load_state_at(&state_file)
+    } else {
+        vec![]
+    };
+    let mut skipped = 0usize;
     for f in files {
         limiter.acquire(3);
         while pause.load(std::sync::atomic::Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(200));
         }
+        let pre_sha = if state_enabled { sha1_file(f).ok() } else { None };
+        let state_hit = pre_sha.as_ref().and_then(|sha| {
+            let size = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+            state_lookup(&state_entries, &sha1_hex(sha), size)
+        });
+        if let Some(key) = state_hit {
+            skipped += 1;
+            results.push(serde_json::json!({
+                "path": f.to_string_lossy(), "success": false, "skipped": true, "mediaKey": key,
+            }));
+            continue;
+        }
         match upload_one(&cred, &mut cache, f, quality, model) {
             Ok(key) => {
                 succeeded += 1;
+                if state_enabled {
+                    if let Some(sha) = pre_sha {
+                        let entry = StateEntry {
+                            path: f.to_string_lossy().into_owned(),
+                            size: std::fs::metadata(f).map(|m| m.len()).unwrap_or(0),
+                            sha1: sha1_hex(&sha),
+                            media_key: key.clone(),
+                            ts: 0,
+                        };
+                        record_state_at(&state_file, &entry);
+                        state_entries.retain(|e| e.sha1 != entry.sha1);
+                        state_entries.push(entry);
+                    }
+                }
                 results.push(serde_json::json!({
                     "path": f.to_string_lossy(), "success": true, "mediaKey": key,
                 }));
@@ -1610,7 +1646,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
         }
     }
     let summary = serde_json::json!({
-        "total": files.len(), "succeeded": succeeded, "failed": failed, "skipped": 0,
+        "total": files.len(), "succeeded": succeeded, "failed": failed, "skipped": skipped,
         "results": results,
     });
     (failed == 0, summary.to_string())
