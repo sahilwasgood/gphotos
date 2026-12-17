@@ -11851,6 +11851,8 @@ fn keys_card(ctx: &egui::Context) {
                 ("delete", "trash the selection"),
                 ("f", "favourite / unfavourite the selection"),
                 ("e", "archive / unarchive the selection"),
+                ("u", "upload photos or videos (photos page)"),
+                ("p", "pause / resume uploads"),
                 ("ctrl+wheel", "thumbnail size (grid)"),
                 ("esc", "close the viewer/card, clear the selection"),
                 ("arrows", "move grid focus (photos page)"),
