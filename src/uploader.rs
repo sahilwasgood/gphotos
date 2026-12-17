@@ -1565,7 +1565,7 @@ pub fn state_lookup(entries: &[StateEntry], sha1: &str, size: u64) -> Option<Str
 }
 
 
-pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool) -> (bool, String) {
+pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool, progress: &dyn Fn(usize, usize, &Path)) -> (bool, String) {
     let (creds, selected) = load_store();
     let Some(cred) = find_credential(&creds, account, &selected) else {
         let want = if account.is_empty() { "your selected account".to_string() } else { account.to_string() };
@@ -1599,12 +1599,14 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
         vec![]
     };
     let mut skipped = 0usize;
-    for f in files {
+    let total_files = files.len();
+    for (idx, f) in files.iter().enumerate() {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
             failed += 1;
             results.push(serde_json::json!({
                 "path": f.to_string_lossy(), "success": false, "error": "cancelled",
             }));
+            progress(idx + 1, total_files, f);
             continue;
         }
         limiter.acquire(3);
@@ -1621,6 +1623,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
             results.push(serde_json::json!({
                 "path": f.to_string_lossy(), "success": false, "skipped": true, "mediaKey": key,
             }));
+            progress(idx + 1, total_files, f);
             continue;
         }
         match upload_one(&cred, &mut cache, f, quality, model) {
@@ -1651,6 +1654,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
                 }));
             }
         }
+        progress(idx + 1, total_files, f);
     }
     let summary = serde_json::json!({
         "total": files.len(), "succeeded": succeeded, "failed": failed, "skipped": skipped,

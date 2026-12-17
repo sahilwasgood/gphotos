@@ -161,6 +161,7 @@ struct Snapshot {
 
 enum Msg {
     Toast { msg: String, is_error: bool },
+    UploadProgress(usize, usize),
     Undo(String, Vec<String>),
     PickedDirs(Vec<String>),
     Token(String),
@@ -976,6 +977,7 @@ struct App {
     upload_album: String,
     upload_paused: Arc<AtomicBool>,
     upload_cancel: Arc<AtomicBool>,
+    upload_progress: Option<(usize, usize)>,
     album_fetch_tried: bool,
     suggest_open: bool,
     search_suggest_open: bool,
@@ -1253,6 +1255,7 @@ impl App {
             upload_album: String::new(),
             upload_paused: Arc::new(AtomicBool::new(false)),
             upload_cancel: Arc::new(AtomicBool::new(false)),
+            upload_progress: None,
             album_fetch_tried: false,
             suggest_open: false,
             search_suggest_open: false,
@@ -3023,6 +3026,9 @@ impl eframe::App for App {
                 }
                 Msg::Toast { msg, is_error } => {
                     self.pending_toasts.push((msg, is_error, Instant::now()));
+                }
+                Msg::UploadProgress(done, total) => {
+                    self.upload_progress = if total == 0 { None } else { Some((done, total)) };
                 }
                 Msg::PickedDirs(paths) => {
                     for p in paths {
@@ -5160,11 +5166,22 @@ impl App {
                     return;
                 }
             }
+            let tx_progress = tx.clone();
             let (ok, out) = if external {
                 run_uploader(&bin, &files, &mode, &account)
             } else {
-                uploader::upload_files_native(&files, &mode, &account, &pause_flag, &cancel_flag)
+                uploader::upload_files_native(
+                    &files,
+                    &mode,
+                    &account,
+                    &pause_flag,
+                    &cancel_flag,
+                    &move |done, total, _path| {
+                        let _ = tx_progress.send(Msg::UploadProgress(done, total));
+                    },
+                )
             };
+            let _ = tx.send(Msg::UploadProgress(0, 0));
             if !external && ok && !album.is_empty() {
                 let keys: Vec<String> = serde_json::from_str::<serde_json::Value>(&out)
                     .ok()
@@ -5928,6 +5945,13 @@ impl App {
                                 is_error: false,
                             });
                         }
+                    }
+                    if let Some((done, total)) = self.upload_progress {
+                        ui.label(
+                            egui::RichText::new(format!("Uploading {done}/{total}…"))
+                                .size(13.0)
+                                .color(INK_SOFT),
+                        );
                     }
                     // Local filename suggestions under the search box:
                     // prefix matches first, click runs a file: search.
@@ -12700,6 +12724,7 @@ fn main() -> eframe::Result<()> {
             &setting("selected_email", ""),
             &AtomicBool::new(false),
             &AtomicBool::new(false),
+            &|_, _, _| {},
         );
         println!("{out}");
         std::process::exit(if ok { 0 } else { 1 });
