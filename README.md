@@ -57,10 +57,30 @@ extracted folder.
 
 </details>
 
+Windows: `git clone` the repo, then run `.\install.ps1` in PowerShell — it
+builds, installs to `%LOCALAPPDATA%\gphotos-app\`, and prints next steps.
 Tagged `v*` releases attach a Linux x86-64 tarball. Windows/macOS builds are
-compile-checked in CI but need the cookie-export sign-in flow.
+compile-checked in CI but need the cookie-export sign-in flow (see
+[docs/WINDOWS-SIGNIN.md](docs/WINDOWS-SIGNIN.md)).
 
 ---
+
+## New here? The 60-second walkthrough
+
+1. **Sign in once.** The welcome screen talks you through it — Google may ask
+   for a password, or offer your phone/passkey instead. The browser closes by
+   itself when the token is captured.
+2. **You land in your library.** Photos, videos and albums, right there. Click
+   any video to play it in-app.
+3. **Upload two ways.** Drag files anywhere onto the app, or press the
+   **Upload** button in the top bar. Nothing uploads until you press
+   **Start upload** in the review popup.
+4. **Make it automatic (optional).** Settings → Uploads (first card) has the
+   upload modes and auto-upload status. Folder watching lives one click away
+   under **Auto-upload settings…**.
+
+Terminal uploads without the GUI? That's
+[photodrop](https://github.com/sahilwasgood/photodrop) — same engine, CLI only.
 
 ## What it does
 

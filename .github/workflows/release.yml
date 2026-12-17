@@ -31,7 +31,8 @@ jobs:
           cp -r icons pkg/
           cp INSTALL.md pkg/README.md
           tar -czf gphotos-linux-x86_64.tar.gz -C pkg .
+          sha256sum gphotos-linux-x86_64.tar.gz > gphotos-linux-x86_64.tar.gz.sha256
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" gphotos-linux-x86_64.tar.gz --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" gphotos-linux-x86_64.tar.gz gphotos-linux-x86_64.tar.gz.sha256 --generate-notes --verify-tag

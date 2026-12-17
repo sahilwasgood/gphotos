@@ -5626,6 +5626,14 @@ impl App {
                         let q = self.lib_search.clone();
                         self.run_search(&q);
                     }
+                    // Upload belongs in the top bar, not buried in Settings:
+                    // same picker the Settings card uses (drag-and-drop works too).
+                    if ui
+                        .button(egui::RichText::new("Upload").size(15.0).strong())
+                        .clicked()
+                    {
+                        self.upload_pick();
+                    }
                 });
             });
             ui.add_space(2.0);
