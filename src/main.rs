@@ -1727,7 +1727,7 @@ impl App {
             charged: Arc::new(Mutex::new(std::collections::HashSet::new())),
             hog_min_mb: String::new(),
             hog_max_mb: String::new(),
-            hog_asc: false,
+            hog_asc: setting("hog_asc", "0") == "1",
             hog_stats: None,
             all_items: Arc::new(Mutex::new(vec![])),
             filter_bits: 0,
@@ -7688,6 +7688,7 @@ impl App {
                                 .clicked()
                             {
                                 self.hog_asc = !self.hog_asc;
+                                set_setting("hog_asc", if self.hog_asc { "1" } else { "0" });
                             }
                             ui.label(egui::RichText::new(format!(
                                 "{} of {} items · {}",
