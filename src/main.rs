@@ -434,6 +434,24 @@ fn apply_orientation(img: image::DynamicImage, orientation: u16) -> image::Dynam
     }
 }
 
+fn convert_heic_to_jpeg(bytes: &[u8], key: &str, dest: &std::path::Path) -> bool {
+    let src = std::env::temp_dir().join(format!("gphotos-heic-{key}.bin"));
+    if std::fs::write(&src, bytes).is_err() {
+        return false;
+    }
+    let ok = std::process::Command::new("ffmpeg")
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
+        .arg(&src)
+        .args(["-frames:v", "1", "-q:v", "2"])
+        .arg(dest)
+        .status()
+        .map(|st| st.success())
+        .unwrap_or(false)
+        && dest.is_file();
+    let _ = std::fs::remove_file(&src);
+    ok
+}
+
 fn strip_jpeg_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
     if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
         return None;
@@ -2698,8 +2716,9 @@ impl App {
                 .zip(dedup.iter().cloned())
                 .collect();
             let ok = match action.as_str() {
-                "download" | "download-clean" => {
+                "download" | "download-clean" | "download-jpeg" => {
                     let clean = action == "download-clean";
+                    let convert = action == "download-jpeg";
                     // cap the batch: thousands of originals would hammer the
                     // CDN and fill the disk. The user can select a smaller set.
                     const MAX_DOWNLOAD: usize = 200;
@@ -2734,13 +2753,33 @@ impl App {
                             .map(|(f, _)| f.as_str())
                             .unwrap_or(it.media_key.as_str());
                         let unique = export_filename(raw, &it.media_key, it.is_video, &mut used);
-                        let dest = dir.join(unique);
+                        let lname = unique.to_lowercase();
+                        let is_heic = lname.ends_with(".heic") || lname.ends_with(".heif");
+                        let mut dest = dir.join(&unique);
+                        if convert && is_heic {
+                            dest.set_extension("jpg");
+                        }
                         let got = if dest.exists() {
                             Some(std::fs::read(&dest).unwrap_or_default())
                         } else {
                             fetch_media(&it.thumb, &library::fife_cookie_header(), suffix)
                         };
                         if let Some(bytes) = got.filter(|b| !b.is_empty()) {
+                            if convert && !it.is_video && is_heic {
+                                if convert_heic_to_jpeg(&bytes, &it.media_key, &dest) {
+                                    done += 1;
+                                    continue;
+                                }
+                                // ffmpeg could not decode it: save the
+                                // untouched original under its real name
+                                let orig_dest = dir.join(&unique);
+                                if std::fs::write(&orig_dest, bytes).is_ok() {
+                                    done += 1;
+                                } else {
+                                    failed += 1;
+                                }
+                                continue;
+                            }
                             let bytes = if clean && !it.is_video {
                                 strip_jpeg_metadata(&bytes).unwrap_or(bytes)
                             } else {
@@ -2754,7 +2793,15 @@ impl App {
                         failed += 1;
                     }
                     tx.send(Msg::Toast {
-                        msg: if clean {
+                        msg: if convert {
+                            format!(
+                                "saved {} JPEG copies (HEIC converted when needed) to {} ({} failed, max {})",
+                                done,
+                                dir.display(),
+                                failed,
+                                MAX_DOWNLOAD
+                            )
+                        } else if clean {
                             format!(
                                 "saved {} clean photos (no EXIF/GPS) to {} ({} failed, max {})",
                                 done,
@@ -2907,7 +2954,7 @@ impl App {
             }
             // the download arm reports its own totals and does not change the
             // library, so a generic success toast + refresh would be noise
-            if action != "download" && action != "download-clean" && action != "download-zip" {
+            if action != "download" && action != "download-clean" && action != "download-zip" && action != "download-jpeg" {
                 let _ = tx.send(Msg::Toast {
                     msg: if ok {
                         format!("done: {} item(s) — refreshing…", sel.len())
@@ -7065,6 +7112,9 @@ impl App {
                     }
                     if ui.button("clean copies").clicked() {
                         self.lib_action("download-clean");
+                    }
+                    if ui.button("download as JPEG").clicked() {
+                        self.lib_action("download-jpeg");
                     }
                     if ui.button("download .zip").clicked() {
                         self.lib_action("download-zip");
@@ -14955,6 +15005,14 @@ mod autocomplete_tests {
         assert_eq!(zip.windows(4).filter(|w| *w == b"PK\x01\x02").count(), 2);
         assert_eq!(zip.windows(4).filter(|w| *w == b"PK\x05\x06").count(), 1);
         assert!(zip.windows(5).any(|w| w == b"hello"));
+        // parse the first local header back: crc + sizes + name + data line up
+        let crc = u32::from_le_bytes(zip[14..18].try_into().unwrap());
+        assert_eq!(crc as u64, crc32(b"hello"));
+        assert_eq!(u32::from_le_bytes(zip[18..22].try_into().unwrap()), 5);
+        assert_eq!(u32::from_le_bytes(zip[22..26].try_into().unwrap()), 5);
+        assert_eq!(u16::from_le_bytes([zip[26], zip[27]]), 5);
+        assert_eq!(&zip[30..35], b"a.jpg");
+        assert_eq!(&zip[35..40], b"hello");
         // end record: entry counts = 2,2
         let end = zip.len() - 22;
         assert_eq!(u16::from_le_bytes([zip[end + 8], zip[end + 9]]), 2);
