@@ -326,6 +326,37 @@ fn creds_list_contains(out: &str, email: &str) -> bool {
             .any(|l| l == email)
 }
 
+// Album autocomplete ranking: prefix matches first, then substring matches;
+// empty query lists everything A–Z. Pure so the filter is unit-testable.
+fn album_suggestions<'a>(
+    albums: &'a [library::Album],
+    query: &str,
+    max: usize,
+) -> Vec<&'a library::Album> {
+    let q = query.trim().to_lowercase();
+    let mut sorted: Vec<&library::Album> = albums.iter().collect();
+    sorted.sort_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    if q.is_empty() {
+        return sorted.into_iter().take(max).collect();
+    }
+    let mut out: Vec<&library::Album> = sorted
+        .iter()
+        .filter(|a| a.title.to_lowercase().starts_with(&q))
+        .cloned()
+        .collect();
+    out.extend(
+        sorted
+            .iter()
+            .filter(|a| {
+                let t = a.title.to_lowercase();
+                !t.starts_with(&q) && t.contains(&q)
+            })
+            .cloned(),
+    );
+    out.truncate(max);
+    out
+}
+
 fn picked_files(pick: Option<Vec<PathBuf>>) -> Vec<String> {
     pick.unwrap_or_default()
         .into_iter()
@@ -944,6 +975,9 @@ struct App {
     upload_popup: bool,
     upload_album: String,
     upload_paused: Arc<AtomicBool>,
+    album_fetch_tried: bool,
+    suggest_open: bool,
+    search_suggest_open: bool,
     stage_hook_done: bool,
     // where a storage job runs: this computer, or the signed-in Colab account
     engine: String,
@@ -1217,6 +1251,9 @@ impl App {
             upload_popup: false,
             upload_album: String::new(),
             upload_paused: Arc::new(AtomicBool::new(false)),
+            album_fetch_tried: false,
+            suggest_open: false,
+            search_suggest_open: false,
             stage_hook_done: false,
             upload_mode: {
                 let m = setting("upload_mode", "free");
@@ -4798,6 +4835,95 @@ impl App {
         }
     }
 
+    fn ensure_albums_loaded(&mut self) {
+        if self.lib_albums.lock().unwrap().is_empty() && !self.album_fetch_tried {
+            self.album_fetch_tried = true;
+            let albums_sh = self.lib_albums.clone();
+            let sel = self.selected.clone();
+            std::thread::spawn(move || {
+                if let Some(s) = capture_selected(&sel) {
+                    let (list, _) = library::albums(&s, None);
+                    *albums_sh.lock().unwrap() = list;
+                }
+            });
+        }
+    }
+
+
+// Text field with a platform-style suggestion dropdown: opens on focus
+// (even empty), filters prefix-first as you type, scrolls at 240px max
+// height, and offers "new album will be created" when nothing matches.
+// Free function so callers can split-borrow (text field + open flag).
+    fn album_picker(
+        &mut self,
+        ui: &mut egui::Ui,
+        text: &mut String,
+        albums: &[library::Album],
+        width: f32,
+    ) {
+        let edit = ui.add(
+            egui::TextEdit::singleline(text)
+                .hint_text("e.g. Goa 2026")
+                .desired_width(width),
+        );
+    if edit.gained_focus() {
+        self.suggest_open = true;
+    }
+    if self.suggest_open {
+        let suggestions = album_suggestions(albums, text, 30);
+        let exact = albums.iter().any(|a| a.title.eq_ignore_ascii_case(text.trim()));
+        let mut picked: Option<String> = None;
+        let area_resp = egui::Area::new(egui::Id::new("album_suggestions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(edit.rect.left_bottom())
+            .show(ui.ctx(), |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_width(edit.rect.width().max(200.0));
+                    egui::ScrollArea::vertical()
+                        .max_height(240.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if suggestions.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(
+                                        "No albums yet — type a name and it will be created on upload",
+                                    )
+                                    .size(12.5)
+                                    .color(INK_SOFT),
+                                );
+                            }
+                            for a in &suggestions {
+                                let label = format!("{} ({})", a.title, a.count);
+                                if ui
+                                    .selectable_label(false, egui::RichText::new(label).size(14.0))
+                                    .clicked()
+                                {
+                                    picked = Some(a.title.clone());
+                                }
+                            }
+                        });
+                    if !text.trim().is_empty() && !exact {
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "No album named \"{}\" — a new one will be created",
+                                text.trim()
+                            ))
+                            .size(12.0)
+                            .color(INK_SOFT),
+                        );
+                    }
+                });
+            });
+        if let Some(t) = picked {
+            *text = t;
+            self.suggest_open = false;
+        } else if edit.lost_focus() && !area_resp.response.hovered() {
+            self.suggest_open = false;
+        }
+    }
+}
+
     // stage chosen files in the review popup — nothing uploads until Start
     fn upload_pick(&mut self) {
         let files = picked_files(
@@ -4816,6 +4942,7 @@ impl App {
         if !self.upload_popup {
             return;
         }
+        self.ensure_albums_loaded();
         let mut open = true;
         let mut start = false;
         let mut cancel = false;
@@ -4853,11 +4980,12 @@ impl App {
                 ui.label(egui::RichText::new(format!("Upload mode: {cost}")).size(12.5));
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new("Album (optional, creates if missing):").size(12.5));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut self.upload_album)
-                            .hint_text("e.g. Goa 2026")
-                            .desired_width(220.0),
-                    );
+                    {
+                        let albums_now = self.lib_albums.lock().unwrap().clone();
+                        let mut album_text = std::mem::take(&mut self.upload_album);
+                        self.album_picker(ui, &mut album_text, &albums_now, 220.0);
+                        self.upload_album = album_text;
+                    }
                 });
                 if self.busy.load(Ordering::Relaxed) {
                     ui.label(
@@ -4897,10 +5025,10 @@ impl App {
             });
         if cancel {
             self.upload_queue.clear();
-            self.upload_popup = false;
+            self.upload_popup = false; self.album_fetch_tried = false; self.suggest_open = false;
         }
         if !open {
-            self.upload_popup = false;
+            self.upload_popup = false; self.album_fetch_tried = false; self.suggest_open = false;
         }
         if signin {
             // opens Google's device sign-in page; the popup (and queue) stay
@@ -4909,7 +5037,7 @@ impl App {
         }
         if start && !self.upload_queue.is_empty() && self.start_upload() {
             self.upload_queue.clear();
-            self.upload_popup = false;
+            self.upload_popup = false; self.album_fetch_tried = false; self.suggest_open = false;
         }
     }
 
@@ -5463,7 +5591,12 @@ impl App {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("album — every upload lands in this Google album (created if missing)").size(12.0).color(INK_SOFT));
-                    ui.add(egui::TextEdit::singleline(&mut self.album).hint_text("e.g. Phone backups").desired_width(260.0));
+                    {
+                        let albums_now = self.lib_albums.lock().unwrap().clone();
+                        let mut album_text = std::mem::take(&mut self.album);
+                        self.album_picker(ui, &mut album_text, &albums_now, 260.0);
+                        self.album = album_text;
+                    }
                 });
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new("free up space").size(12.0).color(INK_SOFT));
@@ -5720,6 +5853,66 @@ impl App {
                         .clicked()
                     {
                         self.upload_pick();
+                    }
+                    // Local filename suggestions under the search box:
+                    // prefix matches first, click runs a file: search.
+                    if search_box.gained_focus() {
+                        self.search_suggest_open = true;
+                    }
+                    if self.search_suggest_open && !self.lib_search.trim().is_empty() {
+                        let q = self.lib_search.trim().to_lowercase();
+                        let mut names: Vec<String> = self
+                            .bulk
+                            .lock()
+                            .unwrap()
+                            .values()
+                            .map(|(f, _)| f.clone())
+                            .filter(|f| !f.is_empty() && f.to_lowercase().contains(&q))
+                            .collect();
+                        names.sort_by(|a, b| {
+                            let (ap, bp) = (
+                                a.to_lowercase().starts_with(&q),
+                                b.to_lowercase().starts_with(&q),
+                            );
+                            bp.cmp(&ap).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
+                        });
+                        names.dedup();
+                        names.truncate(30);
+                        if !names.is_empty() {
+                            let mut picked: Option<String> = None;
+                            let area_resp = egui::Area::new(egui::Id::new("search_suggestions"))
+                                .order(egui::Order::Foreground)
+                                .fixed_pos(search_box.rect.left_bottom())
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                                        ui.set_width(search_box.rect.width().max(200.0));
+                                        egui::ScrollArea::vertical()
+                                            .max_height(240.0)
+                                            .auto_shrink([false, true])
+                                            .show(ui, |ui| {
+                                                for n in &names {
+                                                    if ui
+                                                        .selectable_label(
+                                                            false,
+                                                            egui::RichText::new(n.clone()).size(14.0),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        picked = Some(n.clone());
+                                                    }
+                                                }
+                                            });
+                                    });
+                                });
+                            if let Some(name) = picked {
+                                self.lib_search = format!("file:{name}");
+                                let q2 = self.lib_search.clone();
+                                self.search_suggest_open = false;
+                                self.run_search(&q2);
+                            } else if search_box.lost_focus() && !area_resp.response.hovered() {
+                                self.search_suggest_open = false;
+                            }
+                        }
                     }
                 });
             });
@@ -13458,5 +13651,35 @@ mod upload_tests {
         assert!(got.contains("me@example.com"));
         assert!(got.contains(file.to_string_lossy().as_ref()));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+
+#[cfg(test)]
+mod autocomplete_tests {
+    use super::*;
+
+    fn album(title: &str, count: u64) -> library::Album {
+        library::Album {
+            key: title.into(),
+            title: title.into(),
+            thumb: String::new(),
+            count,
+            is_shared: false,
+        }
+    }
+
+    #[test]
+    fn suggestions_empty_query_lists_all_sorted_capped() {
+        let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
+        let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn suggestions_prefix_before_substring_case_insensitive() {
+        let albums = vec![album("Beach Goa", 1), album("Mango", 2), album("Goa 2026", 3)];
+        let got: Vec<&str> = album_suggestions(&albums, "GOA", 10).iter().map(|a| a.title.as_str()).collect();
+        assert_eq!(got, vec!["Goa 2026", "Beach Goa"]);
     }
 }
