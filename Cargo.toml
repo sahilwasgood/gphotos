@@ -1,6 +1,6 @@
 [package]
 name = "gphotos"
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 description = "Hand-drawn native desktop client for Google Photos"
 authors = ["gphotos contributors"]
