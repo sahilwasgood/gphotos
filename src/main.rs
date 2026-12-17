@@ -5523,6 +5523,7 @@ impl App {
                 ("Shared albums", "shared"),
                 ("Shared links", "links"),
                 ("Things & places", "things"),
+                ("Screenshots", "filename:screenshot"),
                 ("Trash", "trash"),
             ] {
                 let mut show = !self.hidden_nav.iter().any(|v| v == view);
@@ -6881,6 +6882,7 @@ impl App {
                 ("Shared albums", "shared"),
                 ("Shared links", "links"),
                 ("Things & places", "things"),
+                ("Screenshots", "filename:screenshot"),
                 ("Locked folder", "locked"),
                 ("Trash", "trash"),
             ] {
