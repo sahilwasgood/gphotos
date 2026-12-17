@@ -8642,6 +8642,91 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         }
     }
 
+    // kazexor-style video derivatives: a looping GIF of the first seconds
+    // or a 3x3 storyboard sheet, rendered by ffmpeg into the export
+    // folder. Input is the cached file when we have one, else the same
+    // resolved stream URL the player is decoding.
+    fn export_video_derivative(&self, kind: &str) {
+        let Some(key) = self.viewer.clone() else { return };
+        let it = self
+            .lib_items
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|x| x.media_key == key)
+            .cloned();
+        let Some(it) = it else { return };
+        let input = cached_video(&key)
+            .map(|p| p.to_string_lossy().into_owned())
+            .or_else(|| {
+                self.vid
+                    .as_ref()
+                    .filter(|v| v.key == key && !v.url.is_empty())
+                    .map(|v| v.url.clone())
+            });
+        let Some(input) = input else {
+            let _ = self.tx.send(Msg::Toast {
+                msg: "video is not ready to export yet — let it start playing, then try again".into(),
+                is_error: true,
+            });
+            return;
+        };
+        let raw = self
+            .bulk
+            .lock()
+            .unwrap()
+            .get(&key)
+            .map(|(f, _)| f.clone())
+            .unwrap_or_else(|| key.clone());
+        let mut used = std::collections::HashSet::new();
+        let fname = export_filename(&raw, &key, true, &mut used);
+        let stem = fname.rsplit_once('.').map(|(s, _)| s.to_string()).unwrap_or(fname);
+        let dir = dirs::download_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("gphotos-export");
+        let _ = std::fs::create_dir_all(&dir);
+        let dur = it.duration_ms as f64 / 1000.0;
+        let dest = if kind == "gif" {
+            dir.join(format!("{stem}.gif"))
+        } else {
+            dir.join(format!("{stem}-storyboard.png"))
+        };
+        let tx = self.tx.clone();
+        let kind_s = kind.to_string();
+        thread::spawn(move || {
+            let mut cmd = std::process::Command::new("ffmpeg");
+            cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
+            if kind_s == "gif" {
+                let secs = if dur > 0.0 { dur.min(5.0) } else { 5.0 };
+                cmd.arg("-t").arg(format!("{secs}"));
+                cmd.arg("-i").arg(&input);
+                cmd.args([
+                    "-filter_complex",
+                    "[0:v] fps=12,scale=480:-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer",
+                    "-loop", "0",
+                ]);
+            } else {
+                cmd.arg("-i").arg(&input);
+                let fps = if dur > 0.0 { 9.0 / dur } else { 0.2 };
+                cmd.args([
+                    "-vf",
+                    &format!("fps={fps:.4},scale=320:-1,tile=3x3"),
+                    "-frames:v", "1",
+                ]);
+            }
+            cmd.arg(&dest);
+            let ok = cmd.status().map(|st| st.success()).unwrap_or(false);
+            let _ = tx.send(Msg::Toast {
+                msg: if ok {
+                    format!("saved {} to {}", if kind_s == "gif" { "GIF (first 5 s)" } else { "storyboard" }, dest.display())
+                } else {
+                    "the export failed — the video may not have finished loading".into()
+                },
+                is_error: !ok,
+            });
+        });
+    }
+
     fn play_motion_clip(&mut self, it: &library::MediaItem) {
         let Some((_, path, dur)) = self.motion_clip.clone() else { return };
         self.ctl_move = Instant::now();
@@ -9697,6 +9782,8 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 };
                 word(ui, if v_archive { "unarchive" } else { "archive" }, "vid_arch", 18, &mut act);
                 word(ui, if v_locked { "unlock" } else { "lock" }, "vid_lock", 19, &mut act);
+                word(ui, "make GIF", "vid_gif", 22, &mut act);
+                word(ui, "storyboard", "vid_sb", 23, &mut act);
                 if self.viewer_confirm_del {
                     word(ui, "YES, delete", "vid_del_yes", 20, &mut act);
                 } else {
@@ -9765,6 +9852,8 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             Some((17, _)) => self.viewer_act(if self.current_lib_view() == "trash" { "restore" } else { "trash" }),
             Some((18, _)) => self.viewer_act(if self.current_lib_view() == "archive" { "unarchive" } else { "archive" }),
             Some((19, _)) => self.viewer_act(if self.current_lib_view() == "locked" { "unlock" } else { "lock" }),
+            Some((22, _)) => self.export_video_derivative("gif"),
+            Some((23, _)) => self.export_video_derivative("storyboard"),
             Some((20, _)) => {
                 self.viewer_confirm_del = false;
                 self.viewer_act("delforever");
