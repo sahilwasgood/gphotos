@@ -182,6 +182,7 @@ enum Msg {
     Viewer(String, egui::ColorImage),
     ViewerInfo(library::BulkInfo),
     ViewerExt(String, library::ItemExt),
+    MotionPhoto(String, std::path::PathBuf, f64),
     Accounts(Vec<library::AccountRecord>),
     PendingAccounts(Vec<library::AccountRecord>),
     Sizes(Vec<(String, u64)>),
@@ -501,6 +502,67 @@ fn sharpness(pixels: &[Color32], size: [usize; 2]) -> f64 {
     }
     let mean = sum / n as f64;
     (sumsq / n as f64 - mean * mean).max(0.0)
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+fn rfind_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).rposition(|w| w == needle)
+}
+
+// Google/Samsung Motion Photos append an MP4 after the JPEG EOI. The XMP
+// declares MicroVideoOffset (bytes from the end); fall back to the last
+// plausible ftyp box. Validated clips start with a sane box size + "ftyp".
+fn extract_motion_clip(bytes: &[u8]) -> Option<Vec<u8>> {
+    let plausible = |start: usize| -> bool {
+        let Some(box_len) = bytes.get(start..start + 4) else { return false };
+        let len = u32::from_be_bytes([box_len[0], box_len[1], box_len[2], box_len[3]]) as usize;
+        len >= 8 && start + len <= bytes.len() && bytes.get(start + 4..start + 8) == Some(b"ftyp")
+    };
+    if let Some(at) = find_subslice(bytes, b"MicroVideoOffset=\"") {
+        let rest = &bytes[at + b"MicroVideoOffset=\"".len()..];
+        let digits: String = rest.iter().take_while(|b| b.is_ascii_digit()).map(|b| *b as char).collect();
+        if let Ok(off) = digits.parse::<usize>() {
+            if off > 0 && off <= bytes.len() {
+                let start = bytes.len() - off;
+                if plausible(start) {
+                    return Some(bytes[start..].to_vec());
+                }
+            }
+        }
+    }
+    // fallback: last ftyp whose box header parses and fits
+    let mut search_end = bytes.len();
+    while let Some(at) = rfind_subslice(&bytes[..search_end], b"ftyp") {
+        if at >= 4 && plausible(at - 4) {
+            return Some(bytes[at - 4..].to_vec());
+        }
+        if at == 0 {
+            break;
+        }
+        search_end = at;
+    }
+    None
+}
+
+fn ffprobe_secs(path: &std::path::Path) -> f64 {
+    std::process::Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+        .unwrap_or(0.0)
+}
+
+fn motion_cache_dir() -> PathBuf {
+    if cache_on() {
+        full_cache_dir().join("motion")
+    } else {
+        std::env::temp_dir().join("gphotos-motion")
+    }
 }
 
 // Edit-clone filename normalization for the dupes review: "IMG_1 (1).jpg",
@@ -1125,6 +1187,7 @@ struct App {
     copy_links: bool,
     show_storage: bool,
     hidden_nav: Vec<String>,
+    motion_clip: Option<(String, PathBuf, f64)>,
     slideshow_secs: f64,
     slideshow_at: Instant,
     lib_busy: Arc<AtomicBool>,
@@ -1478,6 +1541,7 @@ impl App {
                 .filter(|v| !v.is_empty())
                 .map(|v| v.to_string())
                 .collect(),
+            motion_clip: None,
             slideshow_secs: setting("slideshow", "0")
                 .parse::<f64>()
                 .unwrap_or(0.0)
@@ -3560,6 +3624,11 @@ impl eframe::App for App {
                         // a late full-image load for a photo already closed:
                         // drop it instead of leaving a 22 MB image/texture alive
                         self.tex.remove(&format!("full:{}", key));
+                    }
+                }
+                Msg::MotionPhoto(key, path, dur) => {
+                    if self.viewer.as_deref() == Some(key.as_str()) {
+                        self.motion_clip = Some((key, path, dur));
                     }
                 }
                 Msg::ViewerInfo(info) => {
@@ -8297,11 +8366,48 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             .find(|i| i.media_key == key)
             .cloned();
         let Some(it) = it else { return };
+        self.motion_clip = None;
         // videos start playing straight away, like the phone app
         if it.is_video {
             self.open_video(&it);
         } else {
             self.prewarm_stop();
+            // Motion Photo probe (background): download the original once,
+            // extract any appended MP4 into the motion cache. Positive and
+            // negative results are both cached so reopening is free.
+            {
+                let key3 = it.media_key.clone();
+                let thumb3 = it.thumb.clone();
+                let tx3 = self.tx.clone();
+                thread::spawn(move || {
+                    let dir = motion_cache_dir();
+                    let _ = fs::create_dir_all(&dir);
+                    let clip_path = dir.join(format!("{key3}.mp4"));
+                    let none_path = dir.join(format!("{key3}.nomotion"));
+                    if clip_path.is_file() {
+                        let dur = ffprobe_secs(&clip_path);
+                        let _ = tx3.send(Msg::MotionPhoto(key3, clip_path, dur));
+                        return;
+                    }
+                    if none_path.exists() {
+                        return;
+                    }
+                    let Some(bytes) = fetch_media(&thumb3, &library::fife_cookie_header(), "=d") else {
+                        return;
+                    };
+                    match extract_motion_clip(&bytes) {
+                        Some(clip) => {
+                            if fs::write(&clip_path, &clip).is_ok() {
+                                let dur = ffprobe_secs(&clip_path);
+                                let _ = tx3.send(Msg::MotionPhoto(key3, clip_path, dur));
+                            }
+                        }
+                        None => {
+                            let _ = fs::write(&none_path, b"");
+                        }
+                    }
+                });
+            }
         }
         let sess_sh = self.lib_session.clone();
         let img_sh = self.viewer_img.clone();
@@ -8534,6 +8640,22 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 let _ = c.wait();
             }
         }
+    }
+
+    fn play_motion_clip(&mut self, it: &library::MediaItem) {
+        let Some((_, path, dur)) = self.motion_clip.clone() else { return };
+        self.ctl_move = Instant::now();
+        self.video_stop();
+        let mut v = Vid::new(
+            it.media_key.clone(),
+            path.to_string_lossy().into_owned(),
+            dur,
+            (it.w, it.h),
+        );
+        v.muted = self.want_muted();
+        self.vid = Some(v);
+        self.apply_video_prefs();
+        self.video_start(0.0);
     }
 
     fn open_video(&mut self, it: &library::MediaItem) {
@@ -10336,6 +10458,15 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                             }
                                         });
                                     }
+                                }
+                                if self
+                                    .motion_clip
+                                    .as_ref()
+                                    .map(|(mk, _, _)| mk == &item.media_key)
+                                    .unwrap_or(false)
+                                    && ui.button("play motion clip").clicked()
+                                {
+                                    self.play_motion_clip(&item);
                                 }
                                 // camera / place / owner / source, from the item's
                                 // own detail record (fDcn4b)
@@ -14316,6 +14447,37 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn extract_motion_clip_offset_and_fallback() {
+        // fake mp4: box size 16 + "ftyp" + brand + payload = 16 bytes total
+        let mut clip: Vec<u8> = vec![0, 0, 0, 20];
+        clip.extend_from_slice(b"ftypmp42");
+        clip.extend_from_slice(&[9u8; 8]);
+        assert_eq!(clip.len(), 20);
+        let xmp = format!(
+            "<rdf:G originally=\"x\" GCamera:MotionPhoto=\"1\" MicroVideoOffset=\"{}\"",
+            clip.len()
+        );
+        let mut jpg: Vec<u8> = vec![0xFF, 0xD8];
+        jpg.extend_from_slice(xmp.as_bytes());
+        jpg.extend_from_slice(&[0xFF, 0xE1, 0x00, 0x04]);
+        jpg.extend_from_slice(&[0xFF, 0xD9]);
+        jpg.extend_from_slice(&clip);
+        assert_eq!(extract_motion_clip(&jpg).as_deref(), Some(clip.as_slice()));
+        // fallback without XMP (Samsung style trailer only)
+        let mut jpg2: Vec<u8> = vec![0xFF, 0xD8, 0xFF, 0xD9];
+        jpg2.extend_from_slice(&clip);
+        assert_eq!(extract_motion_clip(&jpg2).as_deref(), Some(clip.as_slice()));
+        // plain jpeg: nothing to extract
+        assert!(extract_motion_clip(&[0xFF, 0xD8, 0xFF, 0xD9]).is_none());
+        // bogus offset rejected gracefully
+        let bad = format!("MicroVideoOffset=\"999999\"");
+        let mut jpg3 = bad.into_bytes();
+        jpg3.extend_from_slice(&clip);
+        assert_eq!(extract_motion_clip(&jpg3).as_deref(), Some(clip.as_slice())); // via fallback
+        assert!(extract_motion_clip(b"not a jpeg at all").is_none());
     }
 
     #[test]
