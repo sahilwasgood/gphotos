@@ -2309,6 +2309,7 @@ impl App {
                     self.hog_min_mb = "0".into();
                 } else {
                     self.hog_min_mb = format!("{}", (n * mb.1) as i64);
+                    self.hog_max_mb = "0".into();
                 }
                 self.fetch_lib("hogs".into());
             } else {
