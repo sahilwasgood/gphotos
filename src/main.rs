@@ -975,6 +975,7 @@ struct App {
     upload_popup: bool,
     upload_album: String,
     upload_paused: Arc<AtomicBool>,
+    upload_cancel: Arc<AtomicBool>,
     album_fetch_tried: bool,
     suggest_open: bool,
     search_suggest_open: bool,
@@ -1251,6 +1252,7 @@ impl App {
             upload_popup: false,
             upload_album: String::new(),
             upload_paused: Arc::new(AtomicBool::new(false)),
+            upload_cancel: Arc::new(AtomicBool::new(false)),
             album_fetch_tried: false,
             suggest_open: false,
             search_suggest_open: false,
@@ -5066,6 +5068,8 @@ impl App {
                 .map(|a| a.key.clone())
         };
         let pause_flag = self.upload_paused.clone();
+        self.upload_cancel.store(false, Ordering::Relaxed);
+        let cancel_flag = self.upload_cancel.clone();
         let bin = std::env::var("GPHOTOS_GOTOHP")
             .unwrap_or_else(|_| gotohp_bin().to_string_lossy().into_owned());
         // Native uploader is the branch default; the external gotohp binary
@@ -5130,7 +5134,7 @@ impl App {
             let (ok, out) = if external {
                 run_uploader(&bin, &files, &mode, &account)
             } else {
-                uploader::upload_files_native(&files, &mode, &account, &pause_flag)
+                uploader::upload_files_native(&files, &mode, &account, &pause_flag, &cancel_flag)
             };
             if !external && ok && !album.is_empty() {
                 let keys: Vec<String> = serde_json::from_str::<serde_json::Value>(&out)
@@ -5881,6 +5885,17 @@ impl App {
                                 } else {
                                     "uploads resumed".into()
                                 },
+                                is_error: false,
+                            });
+                        }
+                    }
+                    if self.busy.load(Ordering::Relaxed)
+                        && !self.upload_cancel.load(Ordering::Relaxed)
+                    {
+                        if ui.button(egui::RichText::new("Cancel upload").size(15.0).strong()).clicked() {
+                            self.upload_cancel.store(true, Ordering::Relaxed);
+                            let _ = self.tx.send(Msg::Toast {
+                                msg: "cancelling after the current file…".into(),
                                 is_error: false,
                             });
                         }
@@ -12654,6 +12669,7 @@ fn main() -> eframe::Result<()> {
             &files,
             &setting("upload_mode", "free"),
             &setting("selected_email", ""),
+            &AtomicBool::new(false),
             &AtomicBool::new(false),
         );
         println!("{out}");

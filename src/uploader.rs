@@ -1565,7 +1565,7 @@ pub fn state_lookup(entries: &[StateEntry], sha1: &str, size: u64) -> Option<Str
 }
 
 
-pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool) -> (bool, String) {
+pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool) -> (bool, String) {
     let (creds, selected) = load_store();
     let Some(cred) = find_credential(&creds, account, &selected) else {
         let want = if account.is_empty() { "your selected account".to_string() } else { account.to_string() };
@@ -1600,6 +1600,13 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
     };
     let mut skipped = 0usize;
     for f in files {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            failed += 1;
+            results.push(serde_json::json!({
+                "path": f.to_string_lossy(), "success": false, "error": "cancelled",
+            }));
+            continue;
+        }
         limiter.acquire(3);
         while pause.load(std::sync::atomic::Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(200));
