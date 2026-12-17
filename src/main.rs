@@ -1124,6 +1124,7 @@ struct App {
     seek_step: f64,
     copy_links: bool,
     show_storage: bool,
+    hidden_nav: Vec<String>,
     slideshow_secs: f64,
     slideshow_at: Instant,
     lib_busy: Arc<AtomicBool>,
@@ -1472,6 +1473,11 @@ impl App {
                 .clamp(1.0, 120.0),
             copy_links: setting("copy_links", "1") != "0",
             show_storage: setting("storage_sidebar", "1") != "0",
+            hidden_nav: setting("nav_hidden", "")
+                .split(',')
+                .filter(|v| !v.is_empty())
+                .map(|v| v.to_string())
+                .collect(),
             slideshow_secs: setting("slideshow", "0")
                 .parse::<f64>()
                 .unwrap_or(0.0)
@@ -5153,6 +5159,42 @@ impl App {
                 .size(13.0)
                 .color(INK_SOFT),
             );
+            ui.add_space(10.0);
+            ui.label(
+                egui::RichText::new("Sidebar entries").size(14.5).color(INK),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                egui::RichText::new(
+                    "Hide the ones you never open. Photos always stays, and hidden views \
+                     remain reachable through search and the other pages.",
+                )
+                .size(13.0)
+                .color(INK_SOFT),
+            );
+            ui.add_space(4.0);
+            for (label, view) in [
+                ("Favorites", "favorites"),
+                ("Archive", "archive"),
+                ("Albums", "albums"),
+                ("Shared albums", "shared"),
+                ("Shared links", "links"),
+                ("Things & places", "things"),
+                ("Trash", "trash"),
+            ] {
+                let mut show = !self.hidden_nav.iter().any(|v| v == view);
+                if ui
+                    .checkbox(&mut show, egui::RichText::new(format!("Show {label}")).size(14.0).color(INK))
+                    .changed()
+                {
+                    if show {
+                        self.hidden_nav.retain(|v| v != view);
+                    } else if !self.hidden_nav.iter().any(|v| v == view) {
+                        self.hidden_nav.push(view.to_string());
+                    }
+                    set_setting("nav_hidden", &self.hidden_nav.join(","));
+                }
+            }
         });
         if (size - self.thumb_size).abs() > 0.01 {
             self.thumb_size = size;
@@ -6467,6 +6509,11 @@ impl App {
                 ("Trash", "trash"),
             ] {
                 if view == "locked" && !self.locked_in_ui {
+                    continue;
+                }
+                // kazexor-style nav customization: user-hidden entries
+                // (Photos itself can never be hidden)
+                if view != "recent" && self.hidden_nav.iter().any(|v| v == view) {
                     continue;
                 }
                 let active = cur == view
