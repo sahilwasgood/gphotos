@@ -327,6 +327,31 @@ fn creds_list_contains(out: &str, email: &str) -> bool {
             .any(|l| l == email)
 }
 
+// Local filename search terms: whitespace-separated, every positive term
+// must appear (filename or caption), `-term` excludes. No positive terms
+// matches everything not excluded.
+fn filename_matches(filename: &str, caption: &str, query: &str) -> bool {
+    let (f, c) = (filename.to_lowercase(), caption.to_lowercase());
+    query.split_whitespace().all(|term| {
+        if let Some(ex) = term.strip_prefix('-') {
+            if ex.len() > 1 {
+                let ex = ex.to_lowercase();
+                return !f.contains(&ex) && !c.contains(&ex);
+            }
+        }
+        let t = term.to_lowercase();
+        f.contains(&t) || c.contains(&t)
+    })
+}
+
+fn first_positive_term(query: &str) -> String {
+    query
+        .split_whitespace()
+        .find(|t| !(t.starts_with('-') && t.len() > 1))
+        .unwrap_or("")
+        .to_lowercase()
+}
+
 // Album autocomplete ranking: prefix matches first, then substring matches;
 // empty query lists everything A–Z. Pure so the filter is unit-testable.
 fn album_suggestions<'a>(
@@ -1931,7 +1956,6 @@ impl App {
             );
             // filename:/caption:/dupes need no network: search the one-time scan
             if let Some(q) = view.strip_prefix("filename:") {
-                let needle = q.to_lowercase();
                 let bulk = bulk_sh.lock().unwrap();
                 let mut hits: Vec<library::MediaItem> = all_sh
                     .lock()
@@ -1939,10 +1963,7 @@ impl App {
                     .iter()
                     .filter(|it| {
                         bulk.get(&it.media_key)
-                            .map(|(f, d)| {
-                                f.to_lowercase().contains(&needle)
-                                    || d.to_lowercase().contains(&needle)
-                            })
+                            .map(|(f, d)| filename_matches(f, d, q))
                             .unwrap_or(false)
                     })
                     .cloned()
@@ -5931,7 +5952,7 @@ impl App {
                     ui.add_space(14.0);
                     let search_box = ui.add(
                         egui::TextEdit::singleline(&mut self.lib_search)
-                            .hint_text("search photos, people, places… · file:name for local")
+                            .hint_text("search photos, people, places… · file:name -exclude for local")
                             .desired_width(300.0),
                     );
                     let enter = ui.ctx().input(|i| i.key_pressed(egui::Key::Enter));
@@ -6004,18 +6025,19 @@ impl App {
                     }
                     if self.search_suggest_open && !self.lib_search.trim().is_empty() {
                         let q = self.lib_search.trim().to_lowercase();
+                        let rank_q = first_positive_term(&q);
                         let mut names: Vec<String> = self
                             .bulk
                             .lock()
                             .unwrap()
                             .values()
                             .map(|(f, _)| f.clone())
-                            .filter(|f| !f.is_empty() && f.to_lowercase().contains(&q))
+                            .filter(|f| !f.is_empty() && filename_matches(f, "", &q))
                             .collect();
                         names.sort_by(|a, b| {
                             let (ap, bp) = (
-                                a.to_lowercase().starts_with(&q),
-                                b.to_lowercase().starts_with(&q),
+                                a.to_lowercase().starts_with(&rank_q),
+                                b.to_lowercase().starts_with(&rank_q),
                             );
                             bp.cmp(&ap).then_with(|| a.to_lowercase().cmp(&b.to_lowercase()))
                         });
@@ -13819,6 +13841,18 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn filename_matches_positive_and_exclusion_terms() {
+        assert!(filename_matches("IMG_2024_goa.jpg", "", "goa"));
+        assert!(filename_matches("IMG_2024_goa.jpg", "beach", "2024 beach"));
+        assert!(filename_matches("IMG_2024_goa.jpg", "", "img -screenshot"));
+        assert!(!filename_matches("screenshot_2024.png", "", "2024 -screenshot"));
+        assert!(!filename_matches("IMG_goa.jpg", "beach day", "goa -beach"));
+        assert!(filename_matches("anything.jpg", "", "-nothinghere"));
+        assert!(filename_matches("anything.jpg", "", ""));
+        assert!(!filename_matches("photo.jpg", "", "video"));
     }
 
     #[test]
