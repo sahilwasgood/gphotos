@@ -1077,6 +1077,7 @@ fn upload_one(
                 if key.is_empty() {
                     return Err("commit succeeded without a media key".into());
                 }
+                verify_committed(cred, cache, &sha1, &key)?;
                 return Ok(key);
             }
             Some(resp) if resp.status == 429 || resp.status >= 500 => {
@@ -1096,7 +1097,475 @@ fn upload_one(
     Err(last_err)
 }
 
-pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str) -> (bool, String) {
+
+// Global RPC pacing: Google caps commit-phase RPCs at 480/min/user
+// (gotohp #114). Stay well under it; sequential uploads rarely approach
+// this, but large batches must flatten instead of erroring out.
+pub const MAX_RPC_PER_MIN: usize = 400;
+
+pub struct RateLimiter {
+    stamps: std::collections::VecDeque<std::time::Instant>,
+}
+
+fn rpc_would_block(count: usize, cost: usize) -> bool {
+    count + cost > MAX_RPC_PER_MIN
+}
+
+impl RateLimiter {
+    pub fn new() -> Self {
+        RateLimiter { stamps: Default::default() }
+    }
+
+    pub fn acquire(&mut self, cost: usize) {
+        loop {
+            let cutoff = std::time::Instant::now() - Duration::from_secs(60);
+            while self.stamps.front().map(|t| *t <= cutoff).unwrap_or(false) {
+                self.stamps.pop_front();
+            }
+            if !rpc_would_block(self.stamps.len(), cost) {
+                let now = std::time::Instant::now();
+                for _ in 0..cost.max(1) {
+                    self.stamps.push_back(now);
+                }
+                return;
+            }
+            let wait = self
+                .stamps
+                .front()
+                .map(|t| (*t + Duration::from_secs(60)).saturating_duration_since(std::time::Instant::now()))
+                .unwrap_or(Duration::from_secs(1));
+            std::thread::sleep(wait.max(Duration::from_millis(100)));
+        }
+    }
+}
+
+
+pub fn hash_check_key(
+    cred: &Credential,
+    cache: &mut Option<(String, i64)>,
+    sha1: &[u8; 20],
+) -> Result<String, String> {
+    let lang = if cred.lang.is_empty() { "en_US" } else { &cred.lang };
+    let auth = ensure_bearer(cred, cache)?;
+    let headers = photos_headers(&auth, lang, &[("Content-Type", "application/x-protobuf")]);
+    let resp = curl_req(
+        "POST",
+        HASHCHECK_URL,
+        &headers,
+        Some(ReqBody::Bytes(build_hash_check(sha1))),
+        30,
+    )
+    .ok_or("hash check failed (network)")?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("hash check failed (HTTP {})", resp.status));
+    }
+    Ok(parse_remote_media_key(&resp.body))
+}
+
+fn verify_committed(
+    cred: &Credential,
+    cache: &mut Option<(String, i64)>,
+    sha1: &[u8; 20],
+    committed_key: &str,
+) -> Result<(), String> {
+    // A different key for the same hash means something is inconsistent;
+    // an empty answer right after commit is likely server lag, so the
+    // commit's own mediaKey wins after a few retries.
+    for attempt in 0..3 {
+        match hash_check_key(cred, cache, sha1) {
+            Ok(k) if k == committed_key => return Ok(()),
+            Ok(k) if !k.is_empty() => {
+                return Err(format!(
+                    "commit verification mismatch: committed {committed_key}, hash-check found {k}"
+                ))
+            }
+            _ => {
+                if attempt < 2 {
+                    std::thread::sleep(Duration::from_secs(2));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// ---------- albums (gotohp-compatible) ----------
+
+const CREATE_ALBUM_URL: &str =
+    "https://photosdata-pa.googleapis.com/6439526531001121323/8386163679468898444";
+const ADD_ALBUM_URL: &str =
+    "https://photosdata-pa.googleapis.com/6439526531001121323/484917746253879292";
+
+fn device_info(model: &str) -> Vec<u8> {
+    let mut d = pb_bytes_field(3, model.as_bytes());
+    d.extend(pb_bytes_field(4, b"Google"));
+    d.extend(pb_varint_field(5, 28));
+    d
+}
+
+pub fn build_create_album(name: &str, timestamp: i64, media_keys: &[String], model: &str) -> Vec<u8> {
+    let mut out = pb_bytes_field(1, name.as_bytes());
+    out.extend(pb_varint_field(2, timestamp as u64));
+    out.extend(pb_varint_field(3, 1));
+    for key in media_keys {
+        let inner = pb_bytes_field(1, key.as_bytes());
+        out.extend(pb_bytes_field(4, &pb_bytes_field(1, &inner)));
+    }
+    out.extend(pb_bytes_field(6, &[]));
+    out.extend(pb_bytes_field(7, &pb_varint_field(1, 3)));
+    out.extend(pb_bytes_field(8, &device_info(model)));
+    out
+}
+
+pub fn parse_create_album_key(body: &[u8]) -> String {
+    let top = pb_fields(body);
+    match pb_bytes_of(&top, 1) {
+        Some(b) => pb_string_of(&pb_fields(b), 1),
+        None => String::new(),
+    }
+}
+
+pub fn build_add_to_album(media_keys: &[String], album_key: &str, timestamp: i64, model: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for key in media_keys {
+        out.extend(pb_bytes_field(1, key.as_bytes()));
+    }
+    out.extend(pb_bytes_field(2, album_key.as_bytes()));
+    out.extend(pb_bytes_field(5, &pb_varint_field(1, 2)));
+    out.extend(pb_bytes_field(6, &device_info(model)));
+    out.extend(pb_varint_field(7, timestamp as u64));
+    out
+}
+
+fn album_headers(auth: &str, lang: &str) -> Vec<(String, String)> {
+    photos_headers(
+        auth,
+        lang,
+        &[
+            ("Content-Type", "application/x-protobuf"),
+            ("x-goog-ext-173412678-bin", "CgcIAhClARgC"),
+            ("x-goog-ext-174067345-bin", "CgIIAg=="),
+        ],
+    )
+}
+
+pub fn create_album(
+    cred: &Credential,
+    cache: &mut Option<(String, i64)>,
+    name: &str,
+    media_keys: &[String],
+    model: &str,
+) -> Result<String, String> {
+    let lang = if cred.lang.is_empty() { "en_US" } else { &cred.lang };
+    let auth = ensure_bearer(cred, cache)?;
+    let headers = album_headers(&auth, lang);
+    let body = build_create_album(name, now_secs(), media_keys, model);
+    let resp = curl_req("POST", CREATE_ALBUM_URL, &headers, Some(ReqBody::Bytes(body)), 30)
+        .ok_or("could not create album (network)")?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("could not create album (HTTP {})", resp.status));
+    }
+    let key = parse_create_album_key(&resp.body);
+    if key.is_empty() {
+        return Err("album creation returned no key".into());
+    }
+    Ok(key)
+}
+
+pub fn add_to_album(
+    cred: &Credential,
+    cache: &mut Option<(String, i64)>,
+    album_key: &str,
+    media_keys: &[String],
+    model: &str,
+) -> Result<(), String> {
+    let lang = if cred.lang.is_empty() { "en_US" } else { &cred.lang };
+    let auth = ensure_bearer(cred, cache)?;
+    let headers = album_headers(&auth, lang);
+    let body = build_add_to_album(media_keys, album_key, now_secs(), model);
+    let resp = curl_req("POST", ADD_ALBUM_URL, &headers, Some(ReqBody::Bytes(body)), 30)
+        .ok_or("could not add to album (network)")?;
+    if !(200..300).contains(&resp.status) {
+        return Err(format!("could not add to album (HTTP {})", resp.status));
+    }
+    Ok(())
+}
+
+pub fn is_album_key(s: &str) -> bool {
+    s.len() > 6 && s.starts_with("AF1Qip")
+}
+
+
+// ---------- Live Photo components + blueprint commit ----------
+
+pub const RESULT_ITEM_MASK_B64: &str = "CnsKAggBEAEaAggBIgIIASoQCgIIARICCAEaAggBIgIIATICCAGCAQIIAYoBAggBmgECCAGiAQIIAaoBCggBKgIgATICCAHKAQIIAfIBBggBEgIIAfoBAggBggICCAGKAgQKAggBkgIGCAESAggBogICCAGqAgC6AgDCAgAQASpiCAESKggBEhIIARoGCAESAggBIgQIASIAKAEiBggBEgIQASoGCAESAggBMAE4ARoWCAESDAgBGgIIASICCAEoARoCCAEwASIKCAESBggBEgIIASoOCgQIATABEgYIARICCAE6AggBQgIIAUoKCAESAggBGgISAFoSEgIIARoCCAEiCAgBEgQIARACYgIIAXISEgIIARoCCAEiCAgBEgQIARACeggKAggBIgIIAYoBBAoCCAGSAQQIARABqgECCgA=";
+
+pub fn b64_decode(s: &str) -> Vec<u8> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = s.bytes().filter(|b| val(*b).is_some()).collect();
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c).unwrap_or(0) << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    out
+}
+
+// Upload one component (token + PUT) and return its RAW Scotty envelope plus
+// SHA-1. Used by Live Photo pairing; the envelope is never re-encoded.
+pub fn upload_component_raw(
+    cred: &Credential,
+    cache: &mut Option<(String, i64)>,
+    path: &Path,
+) -> Result<(Vec<u8>, [u8; 20]), String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("cannot read file: {e}"))?;
+    let size = meta.len();
+    let sha1 = sha1_file(path).map_err(|e| format!("cannot hash file: {e}"))?;
+    let lang = if cred.lang.is_empty() { "en_US" } else { &cred.lang };
+    let upload_id = {
+        let auth = ensure_bearer(cred, cache)?;
+        let hash_header = format!("sha1={}", b64_encode(&sha1));
+        let headers = photos_headers(
+            &auth,
+            lang,
+            &[
+                ("Content-Type", "application/x-protobuf"),
+                ("X-Goog-Hash", &hash_header),
+                ("X-Upload-Content-Length", &size.to_string()),
+            ],
+        );
+        let resp = curl_req(
+            "POST",
+            UPLOAD_URL,
+            &headers,
+            Some(ReqBody::Bytes(build_get_upload_token(size))),
+            30,
+        )
+        .ok_or("could not start upload session (network)")?;
+        if !(200..300).contains(&resp.status) {
+            return Err(format!("could not start upload session (HTTP {})", resp.status));
+        }
+        header_get(&resp, "x-guploader-uploadid")
+            .map(|v| v.to_string())
+            .filter(|v| !v.is_empty())
+            .ok_or("upload session response missing upload id")?
+    };
+    let put_url = format!("{UPLOAD_URL}?upload_id={upload_id}");
+    let mut last_err = String::new();
+    for attempt in 0..4u32 {
+        let auth = ensure_bearer(cred, cache)?;
+        let headers = photos_headers(&auth, lang, &[("Content-Type", "")]);
+        match curl_req("PUT", &put_url, &headers, Some(ReqBody::File(path.to_path_buf())), 0) {
+            Some(resp) if (200..300).contains(&resp.status) => {
+                parse_scotty_token(&resp.body)?;
+                return Ok((resp.body, sha1));
+            }
+            Some(resp) => last_err = format!("upload PUT failed (HTTP {})", resp.status),
+            None => last_err = "upload PUT failed (network)".into(),
+        }
+        if attempt < 3 {
+            sleep_backoff(attempt);
+        }
+    }
+    Err(last_err)
+}
+
+fn upload_timestamp(secs: i64, nanos: u32) -> Vec<u8> {
+    let mut out = pb_varint_field(1, secs as u64);
+    out.extend(pb_varint_field(2, nanos as u64));
+    out
+}
+
+fn blueprint_request(
+    blueprint: Vec<u8>,
+    model: &str,
+) -> Vec<u8> {
+    let mut out = pb_bytes_field(1, &blueprint);
+    out.extend(pb_bytes_field(2, &device_info(model)));
+    out.extend(pb_bytes_field(5, &b64_decode(RESULT_ITEM_MASK_B64)));
+    out
+}
+
+pub fn build_live_photo_create(
+    photo_raw: &[u8],
+    photo_sha1: &[u8; 20],
+    file_name: &str,
+    secs: i64,
+    nanos: u32,
+    storage_policy: i64,
+    video_raw: &[u8],
+    video_sha1: &[u8; 20],
+    model: &str,
+) -> Vec<u8> {
+    let ts = upload_timestamp(secs, nanos);
+    let mut bp = pb_bytes_field(1, photo_raw);
+    bp.extend(pb_bytes_field(2, file_name.as_bytes()));
+    bp.extend(pb_bytes_field(3, photo_sha1));
+    bp.extend(pb_bytes_field(5, &ts));
+    bp.extend(pb_bytes_field(6, &ts));
+    bp.extend(pb_varint_field(7, storage_policy as u64));
+    bp.extend(pb_varint_field(10, 1));
+    let mut lp = pb_bytes_field(1, video_raw);
+    lp.extend(pb_bytes_field(2, video_sha1));
+    bp.extend(pb_bytes_field(24, &lp));
+    blueprint_request(bp, model)
+}
+
+pub fn build_live_photo_reconcile(
+    video_raw: &[u8],
+    video_sha1: &[u8; 20],
+    video_file_name: &str,
+    photo_sha1: &[u8; 20],
+    secs: i64,
+    nanos: u32,
+    storage_policy: i64,
+    model: &str,
+) -> Vec<u8> {
+    let ts = upload_timestamp(secs, nanos);
+    let mut bp = pb_bytes_field(1, video_raw);
+    bp.extend(pb_bytes_field(2, video_file_name.as_bytes()));
+    bp.extend(pb_bytes_field(3, video_sha1));
+    bp.extend(pb_bytes_field(5, &ts));
+    bp.extend(pb_bytes_field(6, &ts));
+    bp.extend(pb_varint_field(7, storage_policy as u64));
+    bp.extend(pb_varint_field(10, 1));
+    let mut rec = pb_varint_field(2, 1);
+    rec.extend(pb_bytes_field(3, photo_sha1));
+    bp.extend(pb_bytes_field(9, &rec));
+    blueprint_request(bp, model)
+}
+
+pub fn commit_blueprint(
+    cred: &Credential,
+    cache: &mut Option<(String, i64)>,
+    body: &[u8],
+) -> Result<String, String> {
+    let lang = if cred.lang.is_empty() { "en_US" } else { &cred.lang };
+    let mut last_err = String::new();
+    for attempt in 0..4u32 {
+        let auth = ensure_bearer(cred, cache)?;
+        let headers = photos_headers(
+            &auth,
+            lang,
+            &[
+                ("Content-Type", "application/x-protobuf"),
+                ("x-goog-ext-173412678-bin", "CgcIAhClARgC"),
+                ("x-goog-ext-174067345-bin", "CgIIAg=="),
+            ],
+        );
+        match curl_req("POST", COMMIT_URL, &headers, Some(ReqBody::Bytes(body.to_vec())), 30) {
+            Some(resp) if (200..300).contains(&resp.status) => {
+                let key = parse_create_media_key(&resp.body);
+                if key.is_empty() {
+                    return Err("commit succeeded without a media key".into());
+                }
+                return Ok(key);
+            }
+            Some(resp) if resp.status == 429 || resp.status >= 500 => {
+                last_err = format!("commit failed (HTTP {})", resp.status);
+                if attempt < 3 {
+                    retry_sleep(&resp, attempt);
+                    continue;
+                }
+            }
+            Some(resp) => return Err(format!("commit failed (HTTP {})", resp.status)),
+            None => last_err = "commit failed (network)".into(),
+        }
+        if attempt < 3 {
+            sleep_backoff(attempt);
+        }
+    }
+    Err(last_err)
+}
+
+
+// ---------- local resume state (path+size+sha1 -> mediaKey) ----------
+
+#[derive(Clone, Debug)]
+pub struct StateEntry {
+    pub path: String,
+    pub size: u64,
+    pub sha1: String,
+    pub media_key: String,
+    pub ts: i64,
+}
+
+pub fn sha1_hex(digest: &[u8; 20]) -> String {
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn state_path() -> PathBuf {
+    match std::env::var("PHOTODROP_STATE") {
+        Ok(v) if !v.is_empty() => PathBuf::from(v),
+        _ => crate::config_dir().join("state.json"),
+    }
+}
+
+pub fn load_state_at(path: &Path) -> Vec<StateEntry> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return vec![];
+    };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return vec![];
+    };
+    v.get("entries")
+        .and_then(|e| e.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| {
+                    Some(StateEntry {
+                        path: x.get("path")?.as_str()?.to_string(),
+                        size: x.get("size")?.as_u64()?,
+                        sha1: x.get("sha1")?.as_str()?.to_string(),
+                        media_key: x.get("mediaKey")?.as_str()?.to_string(),
+                        ts: x.get("ts").and_then(|t| t.as_i64()).unwrap_or(0),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn record_state_at(path: &Path, entry: &StateEntry) -> bool {
+    let mut entries = load_state_at(path);
+    entries.retain(|e| e.sha1 != entry.sha1);
+    entries.push(entry.clone());
+    let value = serde_json::json!({
+        "entries": entries.iter().map(|e| serde_json::json!({
+            "path": e.path, "size": e.size, "sha1": e.sha1,
+            "mediaKey": e.media_key, "ts": e.ts,
+        })).collect::<Vec<_>>(),
+    });
+    crate::library::write_secret(path, &value.to_string())
+}
+
+pub fn state_lookup(entries: &[StateEntry], sha1: &str, size: u64) -> Option<String> {
+    entries
+        .iter()
+        .find(|e| e.sha1 == sha1 && e.size == size)
+        .map(|e| e.media_key.clone())
+}
+
+
+pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool) -> (bool, String) {
     let (creds, selected) = load_store();
     let Some(cred) = find_credential(&creds, account, &selected) else {
         let want = if account.is_empty() { "your selected account".to_string() } else { account.to_string() };
@@ -1119,7 +1588,12 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str) -> (boo
     let mut results = Vec::new();
     let mut succeeded = 0usize;
     let mut failed = 0usize;
+    let mut limiter = RateLimiter::new();
     for f in files {
+        limiter.acquire(3);
+        while pause.load(std::sync::atomic::Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(200));
+        }
         match upload_one(&cred, &mut cache, f, quality, model) {
             Ok(key) => {
                 succeeded += 1;
@@ -1253,5 +1727,19 @@ mod tests {
 
     fn hex(b: &[u8]) -> String {
         b.iter().map(|x| format!("{x:02x}")).collect()
+    }
+}
+
+
+#[cfg(test)]
+mod rate_tests {
+    use super::*;
+
+    #[test]
+    fn rpc_would_block_at_cap() {
+        assert!(!rpc_would_block(0, 3));
+        assert!(!rpc_would_block(MAX_RPC_PER_MIN - 3, 3));
+        assert!(rpc_would_block(MAX_RPC_PER_MIN - 2, 3));
+        assert!(rpc_would_block(MAX_RPC_PER_MIN, 1));
     }
 }

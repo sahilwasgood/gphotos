@@ -942,6 +942,8 @@ struct App {
     // uploaded until the user presses Start in the popup
     upload_queue: Vec<std::path::PathBuf>,
     upload_popup: bool,
+    upload_album: String,
+    upload_paused: Arc<AtomicBool>,
     stage_hook_done: bool,
     // where a storage job runs: this computer, or the signed-in Colab account
     engine: String,
@@ -1213,6 +1215,8 @@ impl App {
             },
             upload_queue: Vec::new(),
             upload_popup: false,
+            upload_album: String::new(),
+            upload_paused: Arc::new(AtomicBool::new(false)),
             stage_hook_done: false,
             upload_mode: {
                 let m = setting("upload_mode", "free");
@@ -2867,6 +2871,7 @@ impl eframe::App for App {
         let mut want_sel_action: Option<&str> = None;
         let mut want_select_all = false;
         let mut want_upload_pick = false;
+        let mut want_pause_toggle = false;
         let mut want_clear_sel = false;
         let selected_is_fav = {
             let sel = self.lib_selected.lock().unwrap();
@@ -2910,11 +2915,25 @@ impl eframe::App for App {
                         want_clear_sel = true;
                     } else if i.key_pressed(egui::Key::U) {
                         want_upload_pick = true;
+                    } else if i.key_pressed(egui::Key::P) {
+                        want_pause_toggle = true;
                     }
                 }
             });
             if want_upload_pick {
                 self.upload_pick();
+            }
+            if want_pause_toggle {
+                let now = !self.upload_paused.load(Ordering::Relaxed);
+                self.upload_paused.store(now, Ordering::Relaxed);
+                let _ = self.tx.send(Msg::Toast {
+                    msg: if now {
+                        "uploads paused — press p again to resume".into()
+                    } else {
+                        "uploads resumed".into()
+                    },
+                    is_error: false,
+                });
             }
             if want_select_all {
                 self.select_all();
@@ -4832,6 +4851,14 @@ impl App {
                     _ => "free endpoint (no storage used, original quality)",
                 };
                 ui.label(egui::RichText::new(format!("Upload mode: {cost}")).size(12.5));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Album (optional, creates if missing):").size(12.5));
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.upload_album)
+                            .hint_text("e.g. Goa 2026")
+                            .desired_width(220.0),
+                    );
+                });
                 if self.busy.load(Ordering::Relaxed) {
                     ui.label(
                         egui::RichText::new(
@@ -4896,6 +4923,8 @@ impl App {
             .as_ref()
             .map(|(_, email)| email.clone())
             .unwrap_or_default();
+        let album = self.upload_album.clone();
+        let pause_flag = self.upload_paused.clone();
         let bin = std::env::var("GPHOTOS_GOTOHP")
             .unwrap_or_else(|_| gotohp_bin().to_string_lossy().into_owned());
         // Native uploader is the branch default; the external gotohp binary
@@ -4960,8 +4989,60 @@ impl App {
             let (ok, out) = if external {
                 run_uploader(&bin, &files, &mode, &account)
             } else {
-                uploader::upload_files_native(&files, &mode, &account)
+                uploader::upload_files_native(&files, &mode, &account, &pause_flag)
             };
+            if !external && ok && !album.is_empty() {
+                let keys: Vec<String> = serde_json::from_str::<serde_json::Value>(&out)
+                    .ok()
+                    .and_then(|v| v.get("results").and_then(|r| r.as_array()).cloned())
+                    .map(|arr| {
+                        arr.iter()
+                            .filter(|r| r.get("success").and_then(|x| x.as_bool()) == Some(true))
+                            .filter_map(|r| r.get("mediaKey").and_then(|k| k.as_str()).map(|k| k.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !keys.is_empty() {
+                    let (creds2, selected2) = uploader::load_store();
+                    if let Some(cred2) = uploader::find_credential(&creds2, &account, &selected2).cloned() {
+                        let mut cache2: Option<(String, i64)> = None;
+                        let album_res = if uploader::is_album_key(&album) {
+                            keys.chunks(500)
+                                .try_for_each(|chunk| uploader::add_to_album(&cred2, &mut cache2, &album, chunk, "Pixel XL"))
+                                .map(|_| album.clone())
+                        } else {
+                            let (first, rest) = keys.split_at(keys.len().min(500));
+                            match uploader::create_album(&cred2, &mut cache2, &album, first, "Pixel XL") {
+                                Ok(k) => {
+                                    let mut res = Ok(k.clone());
+                                    for chunk in rest.chunks(500) {
+                                        if let Err(e) = uploader::add_to_album(&cred2, &mut cache2, &k, chunk, "Pixel XL") {
+                                            res = Err(e);
+                                            break;
+                                        }
+                                    }
+                                    res
+                                }
+                                Err(e) => Err(e),
+                            }
+                        };
+                        match album_res {
+                            Ok(_) => {
+                                let _ = tx.send(Msg::Toast {
+                                    msg: format!("added to album {album}"),
+                                    is_error: false,
+                                });
+                            }
+                            Err(e) => {
+                                let _ = tx.send(Msg::Toast {
+                                    msg: format!("album step failed: {}", truncate(&e, 100)),
+                                    is_error: true,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
             let msg = if ok {
                 format!("uploaded {} file(s) · {}", files.len(), match mode.as_str() {
                     "saver" => "storage saver", "quota" => "counts against storage",
@@ -5883,6 +5964,7 @@ impl App {
                             ("?", "open the keyboard shortcuts card"),
                             ("g", "jump to a date"),
                 ("u", "upload photos or videos… (file picker)"),
+                ("p", "pause / resume uploads"),
                         ] {
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -12348,6 +12430,7 @@ fn main() -> eframe::Result<()> {
             &files,
             &setting("upload_mode", "free"),
             &setting("selected_email", ""),
+            &AtomicBool::new(false),
         );
         println!("{out}");
         std::process::exit(if ok { 0 } else { 1 });
