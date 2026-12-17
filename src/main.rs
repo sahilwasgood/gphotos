@@ -7169,6 +7169,13 @@ impl App {
                     if ui.button("download .zip").clicked() {
                         self.lib_action("download-zip");
                     }
+                    if ui.button("open exports").clicked() {
+                        let dir = dirs::download_dir()
+                            .unwrap_or_else(std::env::temp_dir)
+                            .join("gphotos-export");
+                        let _ = std::fs::create_dir_all(&dir);
+                        open_url(&dir.to_string_lossy());
+                    }
                     if s_shared && ui.button("manage").clicked() {
                         open_url(&format!("https://photos.google.com/links/{}", &sv[5..]));
                     }
