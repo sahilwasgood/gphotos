@@ -377,6 +377,104 @@ fn wrapped_stats(items: &[library::MediaItem]) -> Option<WrappedStats> {
     })
 }
 
+// Clean-copy JPEG: drop EXIF/XMP (APP1), Photoshop IRB (APP13) and COM
+// segments so location/camera metadata does not travel with the file.
+// Orientation (tag 0x0112) is preserved via a synthesized minimal APP1,
+// ICC (APP2) and everything from SOS onward are copied untouched.
+// Returns None for non-JPEG/malformed input; callers fall back to original.
+fn jpeg_orientation(bytes: &[u8]) -> Option<u16> {
+    // bytes = APP1 payload starting "Exif\0\0" + TIFF header
+    let tiff = bytes.get(6..)?;
+    let le = match tiff.get(..2)? {
+        b"II" => true,
+        b"MM" => false,
+        _ => return None,
+    };
+    let u16_at = |i: usize| -> Option<u16> {
+        let b = tiff.get(i..i + 2)?;
+        Some(if le { u16::from_le_bytes([b[0], b[1]]) } else { u16::from_be_bytes([b[0], b[1]]) })
+    };
+    let u32_at = |i: usize| -> Option<u32> {
+        let b = tiff.get(i..i + 4)?;
+        Some(if le { u32::from_le_bytes([b[0], b[1], b[2], b[3]]) } else { u32::from_be_bytes([b[0], b[1], b[2], b[3]]) })
+    };
+    if u16_at(2)? != 42 {
+        return None;
+    }
+    let ifd = u32_at(4)? as usize;
+    let count = u16_at(ifd)? as usize;
+    for i in 0..count {
+        let e = ifd + 2 + i * 12;
+        if u16_at(e)? == 0x0112 {
+            // SHORT value lives in the first 2 bytes of the value field
+            return u16_at(e + 8);
+        }
+    }
+    None
+}
+
+fn strip_jpeg_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
+    if bytes.len() < 2 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    out.extend_from_slice(&bytes[..2]);
+    let mut pos = 2usize;
+    let mut orientation: Option<u16> = None;
+    while pos + 4 <= bytes.len() {
+        if bytes[pos] != 0xFF {
+            return None;
+        }
+        let marker = bytes[pos + 1];
+        if marker == 0xDA {
+            // SOS: header + entropy-coded data + EOI copied verbatim
+            break;
+        }
+        if marker == 0xD9 {
+            break;
+        }
+        let len = u16::from_be_bytes([bytes[pos + 2], bytes[pos + 3]]) as usize;
+        if len < 2 || pos + 2 + len > bytes.len() {
+            return None;
+        }
+        let seg = &bytes[pos..pos + 2 + len];
+        let payload = &bytes[pos + 4..pos + 2 + len];
+        match marker {
+            0xE1 => {
+                // APP1: EXIF or XMP — drop, remembering only orientation
+                if orientation.is_none() && payload.starts_with(b"Exif\0\0") {
+                    orientation = jpeg_orientation(payload);
+                }
+            }
+            0xED | 0xFE => { /* APP13 / COM: drop */ }
+            _ => out.extend_from_slice(seg),
+        }
+        pos += 2 + len;
+    }
+    if pos > bytes.len() {
+        return None;
+    }
+    // synthesize minimal orientation APP1 right after SOI's kept segments
+    // (position is cosmetic; APP1 may appear anywhere before SOS)
+    if let Some(o) = orientation.filter(|o| *o != 1) {
+        let mut app1: Vec<u8> = vec![0xFF, 0xE1, 0x00, 0x22];
+        app1.extend_from_slice(b"Exif\0\0");
+        app1.extend_from_slice(b"II");
+        app1.extend_from_slice(&42u16.to_le_bytes());
+        app1.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+        app1.extend_from_slice(&1u16.to_le_bytes()); // one entry
+        app1.extend_from_slice(&0x0112u16.to_le_bytes());
+        app1.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+        app1.extend_from_slice(&1u32.to_le_bytes()); // count
+        app1.extend_from_slice(&o.to_le_bytes());
+        app1.extend_from_slice(&[0, 0]); // value padding
+        app1.extend_from_slice(&0u32.to_le_bytes()); // next IFD
+        out.splice(2..2, app1);
+    }
+    out.extend_from_slice(&bytes[pos.min(bytes.len())..]);
+    Some(out)
+}
+
 // Edit-clone filename normalization for the dupes review: "IMG_1 (1).jpg",
 // "IMG_1~2.jpg" and "IMG_1 copy.jpg" are the same shot as "IMG_1.jpg".
 fn clone_base_name(name: &str) -> String {
@@ -2406,7 +2504,8 @@ impl App {
                 .zip(dedup.iter().cloned())
                 .collect();
             let ok = match action.as_str() {
-                "download" => {
+                "download" | "download-clean" => {
+                    let clean = action == "download-clean";
                     // cap the batch: thousands of originals would hammer the
                     // CDN and fill the disk. The user can select a smaller set.
                     const MAX_DOWNLOAD: usize = 200;
@@ -2448,6 +2547,11 @@ impl App {
                             fetch_media(&it.thumb, &library::fife_cookie_header(), suffix)
                         };
                         if let Some(bytes) = got.filter(|b| !b.is_empty()) {
+                            let bytes = if clean && !it.is_video {
+                                strip_jpeg_metadata(&bytes).unwrap_or(bytes)
+                            } else {
+                                bytes
+                            };
                             if std::fs::write(&dest, bytes).is_ok() {
                                 done += 1;
                                 continue;
@@ -2456,13 +2560,23 @@ impl App {
                         failed += 1;
                     }
                     tx.send(Msg::Toast {
-                        msg: format!(
-                            "saved {} originals to {} ({} failed, max {})",
-                            done,
-                            dir.display(),
-                            failed,
-                            MAX_DOWNLOAD
-                        ),
+                        msg: if clean {
+                            format!(
+                                "saved {} clean photos (no EXIF/GPS) to {} ({} failed, max {})",
+                                done,
+                                dir.display(),
+                                failed,
+                                MAX_DOWNLOAD
+                            )
+                        } else {
+                            format!(
+                                "saved {} originals to {} ({} failed, max {})",
+                                done,
+                                dir.display(),
+                                failed,
+                                MAX_DOWNLOAD
+                            )
+                        },
                         is_error: done == 0,
                     })
                     .ok();
@@ -2538,7 +2652,7 @@ impl App {
             }
             // the download arm reports its own totals and does not change the
             // library, so a generic success toast + refresh would be noise
-            if action != "download" {
+            if action != "download" && action != "download-clean" {
                 let _ = tx.send(Msg::Toast {
                     msg: if ok {
                         format!("done: {} item(s) — refreshing…", sel.len())
@@ -6615,6 +6729,9 @@ impl App {
                     if ui.button("download originals").clicked() {
                         self.lib_action("download");
                     }
+                    if ui.button("clean copies").clicked() {
+                        self.lib_action("download-clean");
+                    }
                     if s_shared && ui.button("manage").clicked() {
                         open_url(&format!("https://photos.google.com/links/{}", &sv[5..]));
                     }
@@ -7614,6 +7731,10 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 }
                 if ui.button("Download").clicked() {
                     self.act_on_one(&key, "download");
+                    ui.close_menu();
+                }
+                if ui.button("Download clean copy").clicked() {
+                    self.act_on_one(&key, "download-clean");
                     ui.close_menu();
                 }
                 if ui.button(if it.is_favorite { "Unfavourite" } else { "Favourite" }).clicked() {
@@ -14091,6 +14212,58 @@ mod autocomplete_tests {
         let albums = vec![album("Zebra", 1), album("apple", 2), album("Mango", 3)];
         let got: Vec<&str> = album_suggestions(&albums, "", 2).iter().map(|a| a.title.as_str()).collect();
         assert_eq!(got, vec!["apple", "Mango"]);
+    }
+
+    #[test]
+    fn strip_jpeg_drops_exif_keeps_icc_and_scan() {
+        fn seg(marker: u8, payload: &[u8]) -> Vec<u8> {
+            let mut v = vec![0xFF, marker];
+            v.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            v.extend_from_slice(payload);
+            v
+        }
+        // EXIF APP1 with orientation 6 (little-endian, one IFD entry)
+        let mut tiff: Vec<u8> = Vec::new();
+        tiff.extend_from_slice(b"II");
+        tiff.extend_from_slice(&42u16.to_le_bytes());
+        tiff.extend_from_slice(&8u32.to_le_bytes());
+        tiff.extend_from_slice(&1u16.to_le_bytes());
+        tiff.extend_from_slice(&0x0112u16.to_le_bytes());
+        tiff.extend_from_slice(&3u16.to_le_bytes());
+        tiff.extend_from_slice(&1u32.to_le_bytes());
+        tiff.extend_from_slice(&6u16.to_le_bytes());
+        tiff.extend_from_slice(&[0, 0]);
+        tiff.extend_from_slice(&0u32.to_le_bytes());
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&tiff);
+
+        let mut jpg: Vec<u8> = vec![0xFF, 0xD8];
+        jpg.extend(seg(0xE0, b"JFIF\0"));
+        jpg.extend(seg(0xE1, &exif));
+        jpg.extend(seg(0xFE, b"a comment"));
+        jpg.extend(seg(0xE2, b"ICC_PROFILE\0")); // must survive
+        jpg.extend(seg(0xED, b"Photoshop IRB"));
+        jpg.extend(seg(0xDA, &[8, 1, 2])); // SOS header (fake)
+        jpg.extend_from_slice(&[0x11, 0x22, 0xFF, 0x00, 0x33, 0xFF, 0xD9]);
+
+        let out = strip_jpeg_metadata(&jpg).expect("valid jpeg");
+        // scan tail preserved verbatim from SOS
+        assert!(out.windows(3).any(|w| w == [0x11, 0x22, 0xFF]));
+        assert!(out.ends_with(&[0xFF, 0xD9]));
+        // ICC survives, Photoshop IRB + comment gone
+        assert!(out.windows(9).any(|w| w == b"ICC_PROFI"));
+        assert!(!out.windows(8).any(|w| w == b"Photosh"));
+        assert!(!out.windows(9).any(|w| w == b"a comment"));
+        // exactly one APP1 remains (synthesized, orientation 6)
+        let app1s: Vec<usize> = out.windows(2).enumerate().filter(|(_, w)| *w == [0xFF, 0xE1]).map(|(i, _)| i).collect();
+        assert_eq!(app1s.len(), 1);
+        let payload = &out[app1s[0] + 4..app1s[0] + 4 + 32];
+        assert_eq!(jpeg_orientation(payload), Some(6));
+        // original EXIF GPS-ish payload gone: output smaller than input
+        assert!(out.len() < jpg.len());
+        // non-JPEG and malformed inputs rejected
+        assert!(strip_jpeg_metadata(b"PNG....").is_none());
+        assert!(strip_jpeg_metadata(&[0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x01]).is_none());
     }
 
     #[test]
