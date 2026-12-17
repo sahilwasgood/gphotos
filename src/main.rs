@@ -1305,6 +1305,7 @@ struct App {
     sizes: Arc<Mutex<std::collections::HashMap<String, u64>>>,
     charged: Arc<Mutex<std::collections::HashSet<String>>>,
     hog_min_mb: String,
+    hog_max_mb: String,
     // what the storage page measured, once the whole library has been read
     hog_stats: Option<library::StorageStats>,
     // the measured list, kept so opening "biggest items" is instant after boot
@@ -1724,6 +1725,7 @@ impl App {
             sizes: Arc::new(Mutex::new(std::collections::HashMap::new())),
             charged: Arc::new(Mutex::new(std::collections::HashSet::new())),
             hog_min_mb: String::new(),
+            hog_max_mb: String::new(),
             hog_stats: None,
             all_items: Arc::new(Mutex::new(vec![])),
             filter_bits: 0,
@@ -2288,14 +2290,24 @@ impl App {
         if let Some(rest) = q.strip_prefix("file:").or_else(|| q.strip_prefix("filename:")) {
             self.fetch_lib(format!("filename:{}", rest.trim()));
         } else if let Some(rest) = q.strip_prefix("size:") {
-            // local facet: biggest items above N MB (needs the size scan)
-            let v: String = rest.trim().trim_start_matches('>').to_lowercase();
+            // local facet: biggest items above N MB (needs the size scan);
+            // size:<Nmb flips to the max bound instead
+            let (rest, is_max) = match rest.trim().strip_prefix('<') {
+                Some(r) => (r, true),
+                None => (rest.trim().trim_start_matches('>'), false),
+            };
+            let v: String = rest.to_lowercase();
             let mb = v.strip_suffix("gb").map(|n| (n, 1024.0))
                 .or_else(|| v.strip_suffix("mb").map(|n| (n, 1.0)))
                 .or_else(|| v.strip_suffix('m').map(|n| (n, 1.0)))
                 .unwrap_or((v.as_str(), 1.0));
             if let Ok(n) = mb.0.trim().parse::<f64>() {
-                self.hog_min_mb = format!("{}", (n * mb.1) as i64);
+                if is_max {
+                    self.hog_max_mb = format!("{}", (n * mb.1) as i64);
+                    self.hog_min_mb = "0".into();
+                } else {
+                    self.hog_min_mb = format!("{}", (n * mb.1) as i64);
+                }
                 self.fetch_lib("hogs".into());
             } else {
                 self.fetch_lib(format!("search:{}", q));
@@ -3032,12 +3044,17 @@ impl App {
         let all: std::collections::HashSet<String> = if self.current_lib_view() == "hogs" {
             let min_bytes =
                 (self.hog_min_mb.trim().parse::<f64>().unwrap_or(0.0) * 1_048_576.0) as u64;
+            let max_bytes =
+                (self.hog_max_mb.trim().parse::<f64>().unwrap_or(0.0) * 1_048_576.0) as u64;
             let sz = self.sizes.lock().unwrap();
             self.lib_items
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|i| *sz.get(&i.media_key).unwrap_or(&0) >= min_bytes)
+                .filter(|i| {
+                    let szv = *sz.get(&i.media_key).unwrap_or(&0);
+                    szv >= min_bytes && (max_bytes == 0 || szv <= max_bytes)
+                })
                 .map(|i| i.media_key.clone())
                 .collect()
         } else {
@@ -7644,9 +7661,13 @@ impl App {
                     };
                     if hog_view {
                         let min_bytes: u64 = (self.hog_min_mb.trim().parse::<f64>().unwrap_or(0.0) * 1_048_576.0) as u64;
+                        let max_bytes: u64 = (self.hog_max_mb.trim().parse::<f64>().unwrap_or(0.0) * 1_048_576.0) as u64;
                         hog_rows = snap
                             .iter()
-                            .filter(|i| *sizes_map.get(&i.media_key).unwrap_or(&0) >= min_bytes)
+                            .filter(|i| {
+                                let szv = *sizes_map.get(&i.media_key).unwrap_or(&0);
+                                szv >= min_bytes && (max_bytes == 0 || szv <= max_bytes)
+                            })
                             .cloned()
                             .collect();
                         hog_rows.sort_by(|a, b| {
@@ -7665,7 +7686,9 @@ impl App {
                                 library::human(total)
                             )).strong());
                             ui.label("bigger than (MB):");
-                            ui.add(egui::TextEdit::singleline(&mut self.hog_min_mb).desired_width(70.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.hog_min_mb).desired_width(60.0));
+                            ui.label("smaller than (MB, 0 = any):");
+                            ui.add(egui::TextEdit::singleline(&mut self.hog_max_mb).desired_width(60.0));
                             let mut years: Vec<i64> = self
                                 .hog_stats
                                 .as_ref()
