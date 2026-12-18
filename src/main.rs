@@ -10537,7 +10537,8 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             Some(k) => k.clone(),
             None => return,
         };
-        if action == "copyimage" {
+        if action == "copyimage" || action == "copycleanimage" {
+            let clean = action == "copycleanimage";
             let Some(it) = self
                 .lib_items
                 .lock()
@@ -10552,7 +10553,16 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             thread::spawn(move || {
                 let bytes = fetch_media(&it.thumb, &library::fife_cookie_header(), "=d");
                 let done = match &bytes {
-                    Some(b) => copy_bytes_to_clipboard(b),
+                    Some(b) => {
+                        let b_owned;
+                        let b = if clean {
+                            b_owned = strip_jpeg_metadata(b).unwrap_or_else(|| b.clone());
+                            &b_owned
+                        } else {
+                            b
+                        };
+                        copy_bytes_to_clipboard(b)
+                    }
                     None => false,
                 };
                 tx.send(Msg::Toast {
@@ -11395,6 +11405,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 }
                                 if ui.button("copy").clicked() {
                                     self.viewer_act("copyimage");
+                                }
+                                if ui.button("copy clean").clicked() {
+                                    self.viewer_act("copycleanimage");
                                 }
                                 if icon_btn(
                                     ui,
