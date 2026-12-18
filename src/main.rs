@@ -11484,6 +11484,15 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 })
                                 .response
                                 .on_hover_text("Copy image to the clipboard");
+                                {
+                                    let btn = egui::Button::new(
+                                        egui::RichText::new("compare").strong(),
+                                    );
+                                    let btn = if self.compare_on { btn.fill(YELLOW) } else { btn };
+                                    if ui.add(btn).clicked() {
+                                        self.compare_on = !self.compare_on;
+                                    }
+                                }
                                 if icon_btn(
                                     ui,
                                     "v_info",
