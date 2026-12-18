@@ -1257,6 +1257,7 @@ struct App {
     show_storage: bool,
     hidden_nav: Vec<String>,
     motion_clip: Option<(String, PathBuf, f64)>,
+    compare_on: bool,
     motion_probe: bool,
     slideshow_secs: f64,
     slideshow_at: Instant,
@@ -1619,6 +1620,7 @@ impl App {
                 .map(|v| v.to_string())
                 .collect(),
             motion_clip: None,
+            compare_on: false,
             motion_probe: setting("motion_probe", "1") != "0",
             slideshow_secs: setting("slideshow", "0")
                 .parse::<f64>()
@@ -8822,6 +8824,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             .cloned();
         let Some(it) = it else { return };
         self.motion_clip = None;
+        self.compare_on = std::env::var("GPHOTOS_COMPARE").is_ok(); // test hook
         // videos start playing straight away, like the phone app
         if it.is_video {
             self.open_video(&it);
@@ -10767,6 +10770,66 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         });
     }
 
+    // A/B compare (kazexor Loupe, simplified): current photo left, the
+    // previous library item right, using its already-loaded thumbnail.
+    // Falls back to the normal draw until that thumbnail exists.
+    fn compare_draw(&mut self, ui: &mut egui::Ui, key: &str, area: Rect) -> bool {
+        let items = self.lib_items.lock().unwrap().clone();
+        let Some(idx) = items.iter().position(|i| i.media_key == key) else { return false };
+        if idx == 0 {
+            return false;
+        }
+        let prev_key = items[idx - 1].media_key.clone();
+        let Some(prev_img) = self.thumbs.lock().unwrap().get(&prev_key).cloned() else {
+            return false;
+        };
+        let prev_tex = self
+            .tex
+            .entry(format!("cmp:{prev_key}"))
+            .or_insert_with(|| {
+                ui.ctx().load_texture(
+                    format!("cmp:{prev_key}"),
+                    prev_img,
+                    egui::TextureOptions::LINEAR,
+                )
+            })
+            .id();
+        let cur_tex = self.tex.get(&format!("full:{key}")).map(|t| (t.id(), t.size()));
+        let Some((cur_tex, cur_size)) = cur_tex else { return false };
+        let prev_size = self.tex.get(&format!("cmp:{prev_key}")).map(|t| t.size());
+        let Some(prev_size) = prev_size else { return false };
+        let mid_x = area.center().x;
+        let left = Rect::from_min_max(area.min, Pos2::new(mid_x, area.max.y));
+        let right = Rect::from_min_max(Pos2::new(mid_x, area.min.y), area.max);
+        let draw_fit = |ui: &egui::Ui, tex: egui::TextureId, size: [usize; 2], rect: Rect| {
+            let (tw, th) = (size[0] as f32, size[1] as f32);
+            let fit = (rect.width() / tw).min(rect.height() / th);
+            let disp = Vec2::new(tw * fit, th * fit);
+            let pos = rect.center() - disp * 0.5;
+            ui.painter().image(
+                tex,
+                Rect::from_min_size(pos, disp),
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        };
+        draw_fit(ui, cur_tex, cur_size, left);
+        draw_fit(ui, prev_tex, prev_size, right);
+        let p = ui.painter();
+        p.line_segment(
+            [Pos2::new(mid_x, area.top()), Pos2::new(mid_x, area.bottom())],
+            Stroke::new(2.0_f32, YELLOW),
+        );
+        p.text(
+            Pos2::new(area.right() - 10.0, area.top() + 12.0),
+            Align2::RIGHT_CENTER,
+            "previous",
+            egui::FontId::proportional(12.5),
+            Color32::WHITE,
+        );
+        true
+    }
+
     fn viewer_ui(&mut self, ctx: &egui::Context) {
         use egui::Key;
         // keyboard: in a video arrows seek, otherwise they flip photos
@@ -10863,6 +10926,9 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
             }
             if i.key_pressed(Key::I) {
                 self.viewer_info_open = !self.viewer_info_open;
+            }
+            if !vid_key && i.key_pressed(Key::B) {
+                self.compare_on = !self.compare_on;
             }
             if i.key_pressed(Key::S) {
                 // s pauses/resumes a slideshow without changing the saved
@@ -11083,6 +11149,8 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                         }
                                     }
                                 }
+                                let drawn_compare = self.compare_on && self.compare_draw(ui, &key, ar);
+                                if !drawn_compare {
                                 ui.painter().image(
                                     tex_id,
                                     Rect::from_min_size(pos, disp),
@@ -11129,6 +11197,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 let d = aresp.drag_delta();
                                 if d.x.abs() > 50.0 && d.x.abs() > d.y.abs() {
                                     self.viewer_nav_guarded(if d.x < 0.0 { 1 } else { -1 });
+                                }
                                 }
                             } else {
                                 // zoomed in: scroll pans both ways
@@ -12155,6 +12224,7 @@ fn keys_card(ctx: &egui::Context) {
                 ("+ · -", "zoom in / out"),
                 ("0", "fit to window"),
                 ("i", "details"),
+                ("b", "compare with previous photo"),
                 ("s", "start / stop slideshow"),
                 ("f", "fullscreen"),
             ],
