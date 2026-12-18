@@ -176,7 +176,7 @@ fn dispatch(s: &library::Session, command: &str, argv: &[String]) -> i32 {
             };
             ok(command, json!({"view": view, "data": items_json(&items, next)}))
         }
-        "find" => {
+        "find" | "search" => {
             let q = match arg(argv, "--query") {
                 Some(q) => q,
                 None => return err(command, "missing --query"),
@@ -372,7 +372,7 @@ pub fn run(argv: &[String]) -> Option<i32> {
             "command": "help",
             "data": {
                 "commands": [
-                    "status", "list", "find", "info", "quota", "albums", "album", "things", "links",
+                    "status", "list", "find", "search", "info", "quota", "albums", "album", "things", "links",
                     "favorite", "trash", "restore", "archive", "unarchive", "lock", "unlock",
                     "create-album", "share", "download", "delete-forever"
                 ],
