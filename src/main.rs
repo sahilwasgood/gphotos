@@ -1387,6 +1387,7 @@ struct App {
     last_upload_done: Option<Instant>,
     error_count: usize,
     daily_cap_text: String,
+    today_cache: Option<(Instant, usize)>,
     last_error: Option<String>,
     album_fetch_tried: bool,
     suggest_open: bool,
@@ -1680,6 +1681,7 @@ impl App {
             last_upload_done: None,
             error_count: 0,
             daily_cap_text: setting("daily_cap", "0"),
+            today_cache: None,
             last_error: None,
             album_fetch_tried: false,
             suggest_open: false,
@@ -5716,6 +5718,19 @@ impl App {
                 .size(12.5)
                 .color(INK_SOFT),
             );
+            if self.today_cache.map(|(t, _)| t.elapsed() >= Duration::from_secs(5)).unwrap_or(true) {
+                let n = uploader::uploaded_today(&uploader::load_state_at(&uploader::state_path()));
+                self.today_cache = Some((Instant::now(), n));
+            }
+            if let Some((_, n)) = self.today_cache {
+                if n > 0 {
+                    ui.label(
+                        egui::RichText::new(format!("{n} uploaded today (UTC)"))
+                            .size(12.5)
+                            .color(INK_SOFT),
+                    );
+                }
+            }
             ui.add_space(6.0);
             pick = ui
                 .add_enabled(
