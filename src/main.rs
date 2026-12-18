@@ -7947,6 +7947,16 @@ impl App {
                             });
                         }
                     }
+                    if cur_view == "dupes" && !items.is_empty() {
+                        ui.label(
+                            egui::RichText::new(
+                                "Possible duplicates: edit clones (photo (1), photo~2) and near-identical frames. Review and delete extras yourself — nothing here is auto-deleted.",
+                            )
+                            .size(12.5)
+                            .color(INK_SOFT),
+                        );
+                        ui.add_space(4.0);
+                    }
                     // the photo grid: date groups, tiles wrapping to the
                     // window width exactly — nothing hides past the edge
                     {
