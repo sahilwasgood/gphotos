@@ -11209,6 +11209,13 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 if ui.button("copy media key").clicked() {
                                     let _ = copy_text_to_clipboard(&item.media_key);
                                 }
+                                if let Some(inf) = &info {
+                                    if !inf.filename.is_empty()
+                                        && ui.button("copy filename").clicked()
+                                    {
+                                        let _ = copy_text_to_clipboard(&inf.filename);
+                                    }
+                                }
                                 // camera / place / owner / source, from the item's
                                 // own detail record (fDcn4b)
                                 let ext = self.viewer_ext.lock().unwrap().clone();
