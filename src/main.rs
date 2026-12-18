@@ -11472,12 +11472,18 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 }) {
                                     self.viewer_download(true);
                                 }
-                                if ui.button("copy").clicked() {
-                                    self.viewer_act("copyimage");
-                                }
-                                if ui.button("copy clean").clicked() {
-                                    self.viewer_act("copycleanimage");
-                                }
+                                ui.menu_button("copy", |ui| {
+                                    if ui.button("image").clicked() {
+                                        self.viewer_act("copyimage");
+                                        ui.close_menu();
+                                    }
+                                    if ui.button("clean image (no EXIF/GPS)").clicked() {
+                                        self.viewer_act("copycleanimage");
+                                        ui.close_menu();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Copy image to the clipboard");
                                 if icon_btn(
                                     ui,
                                     "v_info",
@@ -11499,7 +11505,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 // behind the same two-step confirmation
                                 if !self.viewer_confirm_del {
                                     if ui
-                                        .button(egui::RichText::new("delete forever").color(RED))
+                                        .button(egui::RichText::new("delete").color(RED))
                                         .clicked()
                                     {
                                         if self.confirm_del_setting {
