@@ -10468,7 +10468,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 }
             }
             Some((7, _)) => self.toggle_fullscreen(&ui.ctx().clone()),
-            Some((8, _)) => self.viewer_download(),
+            Some((8, _)) => self.viewer_download(false),
             Some((9, _)) => self.viewer_info_open = !self.viewer_info_open,
             Some((10, _)) => self.viewer_act("trash"),
             Some((11, _)) => self.viewer_act(if fav_here { "unfav" } else { "fav" }),
@@ -10668,7 +10668,7 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
         });
     }
 
-    fn viewer_download(&self) {
+    fn viewer_download(&self, clean: bool) {
         let Some(key) = self.viewer.clone() else { return };
         let it = self
             .lib_items
@@ -10726,17 +10726,24 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                 return;
             }
             match fetch_media(&it.thumb, &library::fife_cookie_header(), "=d") {
-                Some(b) => match fs::write(&dest, &b) {
-                    Ok(_) => {
-                        let _ = tx.send(Msg::Toast {
-                            msg: format!("saved → {}", dest.display()),
-                            is_error: false,
-                        });
+                Some(b) => {
+                    let b = if clean {
+                        strip_jpeg_metadata(&b).unwrap_or(b)
+                    } else {
+                        b
+                    };
+                    match fs::write(&dest, &b) {
+                        Ok(_) => {
+                            let _ = tx.send(Msg::Toast {
+                                msg: format!("saved → {}", dest.display()),
+                                is_error: false,
+                            });
+                        }
+                        Err(e) => {
+                            let _ = tx.send(Msg::Toast { msg: format!("write failed: {e}"), is_error: true });
+                        }
                     }
-                    Err(e) => {
-                        let _ = tx.send(Msg::Toast { msg: format!("write failed: {e}"), is_error: true });
-                    }
-                },
+                }
                 None => {
                     let _ = tx.send(Msg::Toast { msg: "download failed".into(), is_error: true });
                 }
@@ -11366,7 +11373,12 @@ fn draw_skeleton_cell(ui: &mut egui::Ui, size: f32) {
                                 if icon_btn(ui, "v_save", "save a copy", |p, c, hot, t| {
                                     icon_download(p, c, hot, t, Color32::WHITE)
                                 }) {
-                                    self.viewer_download();
+                                    self.viewer_download(false);
+                                }
+                                if icon_btn(ui, "v_save_clean", "download clean copy (no EXIF/GPS)", |p, c, hot, t| {
+                                    icon_download(p, c, hot, t, YELLOW)
+                                }) {
+                                    self.viewer_download(true);
                                 }
                                 if ui.button("copy").clicked() {
                                     self.viewer_act("copyimage");
