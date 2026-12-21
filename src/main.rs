@@ -2843,7 +2843,12 @@ impl App {
                             }
                             continue;
                         }
-                        if fetch_media_to_file(&it.thumb, &library::fife_cookie_header(), suffix, &dest) {
+                        let fetched = if it.is_video {
+                            fetch_segmented(&it.thumb, &library::fife_cookie_header(), suffix, &dest)
+                        } else {
+                            fetch_media_to_file(&it.thumb, &library::fife_cookie_header(), suffix, &dest)
+                        };
+                        if fetched {
                             done += 1;
                             continue;
                         }
@@ -12652,6 +12657,145 @@ fn fetch_media_to_file(url: &str, cookie: &str, suffix: &str, dest: &std::path::
     )
     .is_some();
     ok && std::fs::metadata(dest).map(|m| m.len() > 0).unwrap_or(false)
+}
+
+const UA_CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+// Plexo-style segmented download for large files: probe the CDN for Range
+// support, then fetch byte ranges in parallel (each on its own curl
+// process) and concatenate. Anything unexpected falls back to the plain
+// single-stream fetch — memory stays flat either way.
+fn probe_range_total(url: &str, cookie: &str, suffix: &str) -> Option<u64> {
+    let sized = sized_url(url, suffix);
+    let probe_out = std::env::temp_dir().join(format!("gphotos-probe-{}.bin", std::process::id()));
+    let mut cmd = std::process::Command::new("curl");
+    cmd.arg("-s").arg("-K").arg("-").arg("-D").arg("-")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null());
+    let mut cfg = String::new();
+    cfg.push_str(&format!("url = {}\n", library::curl_quote(&sized)));
+    cfg.push_str(&format!("header = {}\n", library::curl_quote(&format!("Cookie: {cookie}"))));
+    cfg.push_str(&format!("header = {}\n", library::curl_quote("Range: bytes=0-0")));
+    cfg.push_str("location = true\n");
+    cfg.push_str(&format!("user-agent = {}\n", library::curl_quote(UA_CHROME)));
+    cfg.push_str(&format!("output = {}\n", library::curl_quote(&probe_out.to_string_lossy())));
+    cfg.push_str("max-time = 30\n");
+    let mut child = cmd.spawn().ok()?;
+    if let Some(mut inp) = child.stdin.take() {
+        use std::io::Write;
+        let _ = inp.write_all(cfg.as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    let _ = std::fs::remove_file(&probe_out);
+    if !out.status.success() {
+        return None;
+    }
+    let headers = String::from_utf8_lossy(&out.stdout).to_lowercase();
+    for line in headers.lines() {
+        if let Some(cr) = line.strip_prefix("content-range:") {
+            if let Some(total) = cr.rsplit('/').next() {
+                if let Ok(n) = total.trim().parse::<u64>() {
+                    if n > 0 {
+                        return Some(n);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn fetch_segmented(url: &str, cookie: &str, suffix: &str, dest: &std::path::Path) -> bool {
+    let Some(total) = probe_range_total(url, cookie, suffix) else {
+        return fetch_media_to_file(url, cookie, suffix, dest);
+    };
+    if total < 64 * 1024 * 1024 {
+        return fetch_media_to_file(url, cookie, suffix, dest);
+    }
+    let sized = sized_url(url, suffix);
+    let parts = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).clamp(2, 8);
+    let edge = total.div_ceil(parts as u64);
+    let mut handles = Vec::new();
+    for i in 0..parts {
+        let start = i as u64 * edge;
+        if start >= total {
+            break;
+        }
+        let end = ((i as u64 + 1) * edge).saturating_sub(1).min(total - 1);
+        let part_path = std::env::temp_dir()
+            .join(format!("gphotos-seg-{}-{i}.bin", std::process::id()));
+        let sized2 = sized.clone();
+        let cookie2 = cookie.to_string();
+        handles.push(std::thread::spawn(move || {
+            let ok = library::curl_with_cookie(
+                &[
+                    format!("url = {}", library::curl_quote(&sized2)),
+                    "location = true".into(),
+                    "fail = true".into(),
+                    "speed-limit = 1024".into(),
+                    "speed-time = 30".into(),
+                    format!("range = \"{start}-{end}\""),
+                    format!(
+                        "user-agent = {}",
+                        library::curl_quote(UA_CHROME)
+                    ),
+                    format!("output = {}", library::curl_quote(&part_path.to_string_lossy())),
+                ],
+                &cookie2,
+            )
+            .is_some();
+            (part_path, ok)
+        }));
+    }
+    let mut part_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut all_ok = true;
+    for h in handles {
+        match h.join() {
+            Ok((path, true)) => part_paths.push(path),
+            Ok((path, false)) => {
+                let _ = std::fs::remove_file(&path);
+                all_ok = false;
+            }
+            Err(_) => all_ok = false,
+        }
+    }
+    if !all_ok || part_paths.is_empty() {
+        for p in &part_paths {
+            let _ = std::fs::remove_file(p);
+        }
+        return fetch_media_to_file(url, cookie, suffix, dest);
+    }
+    // Handles joined out of order: sort by the part index embedded in name.
+    part_paths.sort_by_key(|p| {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        name.rsplit('-')
+            .next()
+            .and_then(|s| s.split('.').next())
+            .and_then(|x| x.parse::<usize>().ok())
+            .unwrap_or(0)
+    });
+    let joined = (|| -> Option<()> {
+        use std::io::Write;
+        let mut out = std::fs::File::create(dest).ok()?;
+        for p in &part_paths {
+            let mut f = std::fs::File::open(p).ok()?;
+            std::io::copy(&mut f, &mut out).ok()?;
+        }
+        out.flush().ok()?;
+        Some(())
+    })()
+    .is_some();
+    for p in &part_paths {
+        let _ = std::fs::remove_file(p);
+    }
+    let len_ok = std::fs::metadata(dest).map(|m| m.len() == total).unwrap_or(false);
+    if joined && len_ok {
+        true
+    } else {
+        let _ = std::fs::remove_file(dest);
+        fetch_media_to_file(url, cookie, suffix, dest)
+    }
 }
 
 fn crc32_update(mut c: u64, bytes: &[u8]) -> u64 {
