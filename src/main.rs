@@ -434,22 +434,16 @@ fn apply_orientation(img: image::DynamicImage, orientation: u16) -> image::Dynam
     }
 }
 
-fn convert_heic_to_jpeg(bytes: &[u8], key: &str, dest: &std::path::Path) -> bool {
-    let src = std::env::temp_dir().join(format!("gphotos-heic-{key}.bin"));
-    if std::fs::write(&src, bytes).is_err() {
-        return false;
-    }
-    let ok = std::process::Command::new("ffmpeg")
+fn convert_heic_file(src: &std::path::Path, dest: &std::path::Path) -> bool {
+    std::process::Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-i"])
-        .arg(&src)
+        .arg(src)
         .args(["-frames:v", "1", "-q:v", "2"])
         .arg(dest)
         .status()
         .map(|st| st.success())
         .unwrap_or(false)
-        && dest.is_file();
-    let _ = std::fs::remove_file(&src);
-    ok
+        && dest.is_file()
 }
 
 fn strip_jpeg_metadata(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -2782,36 +2776,76 @@ impl App {
                         if convert && is_heic {
                             dest.set_extension("jpg");
                         }
-                        let got = if dest.exists() {
-                            Some(std::fs::read(&dest).unwrap_or_default())
-                        } else {
-                            fetch_media(&it.thumb, &library::fife_cookie_header(), suffix)
-                        };
-                        if let Some(bytes) = got.filter(|b| !b.is_empty()) {
-                            if convert && !it.is_video && is_heic {
-                                if convert_heic_to_jpeg(&bytes, &it.media_key, &dest) {
-                                    done += 1;
-                                    continue;
-                                }
-                                // ffmpeg could not decode it: save the
-                                // untouched original under its real name
-                                let orig_dest = dir.join(&unique);
-                                if std::fs::write(&orig_dest, bytes).is_ok() {
-                                    done += 1;
-                                } else {
-                                    failed += 1;
-                                }
-                                continue;
-                            }
-                            let bytes = if clean && !it.is_video {
-                                strip_jpeg_metadata(&bytes).unwrap_or(bytes)
-                            } else {
-                                bytes
-                            };
-                            if std::fs::write(&dest, bytes).is_ok() {
+                        // Streamed to disk: originals (incl. 10 GB videos)
+                        // never sit whole in RAM. Clean/convert stage via
+                        // a temp file, then finish in place.
+                        if !clean && !convert && dest.exists() {
+                            done += 1;
+                            continue;
+                        }
+                        if convert && !it.is_video && is_heic {
+                            if dest.exists() {
                                 done += 1;
                                 continue;
                             }
+                            let tmp = std::env::temp_dir()
+                                .join(format!("gphotos-heic-{}.bin", it.media_key));
+                            let staged = fetch_media_to_file(
+                                &it.thumb,
+                                &library::fife_cookie_header(),
+                                "=d",
+                                &tmp,
+                            );
+                            if staged && convert_heic_file(&tmp, &dest) {
+                                let _ = std::fs::remove_file(&tmp);
+                                done += 1;
+                                continue;
+                            }
+                            // ffmpeg could not decode it: save the untouched
+                            // original under its real name (rename the stage)
+                            let orig_dest = dir.join(&unique);
+                            let saved = staged
+                                && std::fs::rename(&tmp, &orig_dest).is_ok();
+                            if !saved {
+                                let _ = std::fs::remove_file(&tmp);
+                            }
+                            if saved { done += 1; } else { failed += 1; }
+                            continue;
+                        }
+                        if clean && !it.is_video {
+                            if dest.exists() {
+                                match std::fs::read(&dest) {
+                                    Ok(bytes) => {
+                                        let stripped = strip_jpeg_metadata(&bytes).unwrap_or(bytes);
+                                        if std::fs::write(&dest, &stripped).is_ok() {
+                                            done += 1;
+                                        } else {
+                                            failed += 1;
+                                        }
+                                    }
+                                    Err(_) => failed += 1,
+                                }
+                                continue;
+                            }
+                            let tmp = std::env::temp_dir()
+                                .join(format!("gphotos-clean-{}.bin", it.media_key));
+                            if fetch_media_to_file(&it.thumb, &library::fife_cookie_header(), suffix, &tmp) {
+                                let placed = std::fs::read(&tmp).map(|bytes| {
+                                    strip_jpeg_metadata(&bytes).unwrap_or(bytes)
+                                });
+                                let _ = std::fs::remove_file(&tmp);
+                                match placed {
+                                    Ok(bytes) if std::fs::write(&dest, &bytes).is_ok() => done += 1,
+                                    _ => failed += 1,
+                                }
+                            } else {
+                                failed += 1;
+                            }
+                            continue;
+                        }
+                        if fetch_media_to_file(&it.thumb, &library::fife_cookie_header(), suffix, &dest) {
+                            done += 1;
+                            continue;
                         }
                         failed += 1;
                     }
@@ -2881,14 +2915,11 @@ impl App {
                             first_stem = unique.rsplit_once('.').map(|(x, _)| x.to_string()).unwrap_or(unique.clone());
                         }
                         let tmp = std::env::temp_dir().join(format!("gphotos-stitch-{}-{i}.bin", it.media_key));
-                        let got = fetch_media(&it.thumb, &library::fife_cookie_header(), "=d")
-                            .filter(|b| !b.is_empty());
-                        match got {
-                            Some(bytes) if std::fs::write(&tmp, &bytes).is_ok() => temps.push(tmp),
-                            _ => {
-                                ok_all = false;
-                                break;
-                            }
+                        if fetch_media_to_file(&it.thumb, &library::fife_cookie_header(), "=d", &tmp) {
+                            temps.push(tmp);
+                        } else {
+                            ok_all = false;
+                            break;
                         }
                     }
                     let dest = dir.join(format!("{first_stem}-stitched.jpg"));
@@ -2941,35 +2972,39 @@ impl App {
                         .collect();
                     let bulk = bulk_sh.lock().unwrap().clone();
                     let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
-                    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+                    let mut entries: Vec<(String, std::path::PathBuf)> = Vec::new();
                     let mut failed = 0usize;
-                    for it in chosen {
+                    for (i, it) in chosen.iter().enumerate() {
                         let suffix = if it.is_video { "=dv" } else { "=d" };
                         let raw = bulk
                             .get(&it.media_key)
                             .map(|(f, _)| f.as_str())
                             .unwrap_or(it.media_key.as_str());
                         let unique = export_filename(raw, &it.media_key, it.is_video, &mut used);
-                        let got = fetch_media(&it.thumb, &library::fife_cookie_header(), suffix)
-                            .filter(|b| !b.is_empty());
-                        match got {
-                            Some(bytes) => {
-                                let bytes = if it.is_video {
-                                    bytes
-                                } else {
-                                    strip_jpeg_metadata(&bytes).unwrap_or(bytes)
-                                };
-                                entries.push((unique, bytes));
-                            }
-                            None => failed += 1,
+                        let tmp = std::env::temp_dir()
+                            .join(format!("gphotos-zip-{}-{i}.bin", it.media_key));
+                        if !fetch_media_to_file(&it.thumb, &library::fife_cookie_header(), suffix, &tmp) {
+                            failed += 1;
+                            continue;
                         }
+                        if !it.is_video {
+                            // strip EXIF/GPS in place (photos are <= 200 MB)
+                            if let Ok(bytes) = std::fs::read(&tmp) {
+                                let stripped = strip_jpeg_metadata(&bytes).unwrap_or(bytes);
+                                let _ = std::fs::write(&tmp, &stripped);
+                            }
+                        }
+                        entries.push((unique, tmp));
                     }
                     let dest = dir.join("gphotos-selection.zip");
                     let ts = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map(|d| d.as_secs() as i64)
                         .unwrap_or(0);
-                    let written = std::fs::write(&dest, build_zip(&entries, ts)).is_ok();
+                    let written = build_zip_files(&dest, &entries, ts);
+                    for (_, tmp) in &entries {
+                        let _ = std::fs::remove_file(tmp);
+                    }
                     tx.send(Msg::Toast {
                         msg: if written {
                             format!(
@@ -12596,6 +12631,131 @@ fn copy_bytes_to_clipboard(bytes: &[u8]) -> bool {
     .is_ok()
 }
 
+// Stream a download straight to disk (curl output=): a 10 GB video must
+// never sit in RAM. Stall watchdog mirrors the upload side.
+fn fetch_media_to_file(url: &str, cookie: &str, suffix: &str, dest: &std::path::Path) -> bool {
+    let sized = sized_url(url, suffix);
+    let ok = library::curl_with_cookie(
+        &[
+            format!("url = {}", library::curl_quote(&sized)),
+            "location = true".into(),
+            "fail = true".into(),
+            "speed-limit = 1024".into(),
+            "speed-time = 30".into(),
+            format!(
+                "user-agent = {}",
+                library::curl_quote("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+            ),
+            format!("output = {}", library::curl_quote(&dest.to_string_lossy())),
+        ],
+        cookie,
+    )
+    .is_some();
+    ok && std::fs::metadata(dest).map(|m| m.len() > 0).unwrap_or(false)
+}
+
+fn crc32_update(mut c: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        c ^= b as u64;
+        for _ in 0..8 {
+            c = if c & 1 != 0 { (c >> 1) ^ 0xedb8_8320 } else { c >> 1 };
+        }
+    }
+    c
+}
+
+// Streaming stored-ZIP writer: crc/size per entry come from a first
+// streaming pass over its temp file, then the file is copied through in
+// 64 KiB chunks — a whole selection never sits in RAM.
+fn build_zip_files(
+    dest: &std::path::Path,
+    entries: &[(String, std::path::PathBuf)],
+    ts: i64,
+) -> bool {
+    use std::io::{Read, Seek, Write};
+    let (dtime, ddate) = dos_datetime(ts.max(0));
+    let u16le = |v: u16| v.to_le_bytes();
+    let u32le = |v: u32| v.to_le_bytes();
+    let Ok(mut out) = std::fs::File::create(dest) else { return false };
+    let mut central: Vec<u8> = Vec::new();
+    let mut buf = vec![0u8; 64 * 1024];
+    for (name, path) in entries {
+        let Ok(mut f) = std::fs::File::open(path) else { return false };
+        let size = match f.metadata() {
+            Ok(m) => m.len(),
+            Err(_) => return false,
+        };
+        let mut crc_state: u64 = 0xffff_ffff;
+        loop {
+            match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => crc_state = crc32_update(crc_state, &buf[..n]),
+                Err(_) => return false,
+            }
+        }
+        let crc = (!crc_state & 0xffff_ffff) as u32;
+        let offset = match out.stream_position() {
+            Ok(p) => p as u32,
+            Err(_) => return false,
+        };
+        let nb = name.as_bytes();
+        let mut hdr: Vec<u8> = Vec::with_capacity(30 + nb.len());
+        hdr.extend_from_slice(b"PK\x03\x04");
+        hdr.extend_from_slice(&u16le(20));
+        hdr.extend_from_slice(&u16le(0x0800));
+        hdr.extend_from_slice(&u16le(0));
+        hdr.extend_from_slice(&u16le(dtime));
+        hdr.extend_from_slice(&u16le(ddate));
+        hdr.extend_from_slice(&u32le(crc));
+        hdr.extend_from_slice(&u32le(size as u32));
+        hdr.extend_from_slice(&u32le(size as u32));
+        hdr.extend_from_slice(&u16le(nb.len() as u16));
+        hdr.extend_from_slice(&u16le(0));
+        hdr.extend_from_slice(nb);
+        if out.write_all(&hdr).is_err() {
+            return false;
+        }
+        if std::fs::File::open(path)
+            .and_then(|mut src| std::io::copy(&mut src, &mut out).map(|_| ()))
+            .is_err()
+        {
+            return false;
+        }
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&u16le(20));
+        central.extend_from_slice(&u16le(20));
+        central.extend_from_slice(&u16le(0x0800));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(dtime));
+        central.extend_from_slice(&u16le(ddate));
+        central.extend_from_slice(&u32le(crc));
+        central.extend_from_slice(&u32le(size as u32));
+        central.extend_from_slice(&u32le(size as u32));
+        central.extend_from_slice(&u16le(nb.len() as u16));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u16le(0));
+        central.extend_from_slice(&u32le(0));
+        central.extend_from_slice(&u32le(offset));
+        central.extend_from_slice(nb);
+    }
+    let Ok(cd_start) = out.stream_position() else { return false };
+    if out.write_all(&central).is_err() {
+        return false;
+    }
+    let mut endrec: Vec<u8> = Vec::with_capacity(22);
+    endrec.extend_from_slice(b"PK\x05\x06");
+    endrec.extend_from_slice(&u16le(0));
+    endrec.extend_from_slice(&u16le(0));
+    endrec.extend_from_slice(&u16le(entries.len() as u16));
+    endrec.extend_from_slice(&u16le(entries.len() as u16));
+    endrec.extend_from_slice(&u32le(central.len() as u32));
+    endrec.extend_from_slice(&u32le(cd_start as u32));
+    endrec.extend_from_slice(&u16le(0));
+    out.write_all(&endrec).is_ok()
+}
+
 fn fetch_media(url: &str, cookie: &str, suffix: &str) -> Option<Vec<u8>> {
     let sized = sized_url(url, suffix);
     let out = library::curl_with_cookie(
@@ -15475,6 +15635,33 @@ mod autocomplete_tests {
         let (t, d) = dos_datetime(0);
         assert_eq!(d, 1 << 5 | 1); // 1980-01-01
         assert_eq!(t, 0);
+    }
+
+    #[test]
+    fn build_zip_files_streams_and_validates() {
+        let dir = std::env::temp_dir().join(format!("gphotos-zipfiles-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f1 = dir.join("a.bin");
+        let f2 = dir.join("b.bin");
+        std::fs::write(&f1, b"hello-zip-streaming").unwrap();
+        std::fs::write(&f2, vec![7u8; 100_000]).unwrap();
+        let dest = dir.join("out.zip");
+        let entries = vec![
+            ("a.bin".to_string(), f1.clone()),
+            ("b.bin".to_string(), f2.clone()),
+        ];
+        assert!(build_zip_files(&dest, &entries, 1710460800));
+        let zip = std::fs::read(&dest).unwrap();
+        assert!(zip.starts_with(b"PK\x03\x04"));
+        assert_eq!(zip.windows(4).filter(|w| *w == b"PK\x01\x02").count(), 2);
+        let end = zip.len() - 22;
+        assert_eq!(&zip[end..end + 4], b"PK\x05\x06");
+        assert_eq!(u16::from_le_bytes([zip[end + 10], zip[end + 11]]), 2);
+        // first entry payload intact at its local offset
+        let nlen = u16::from_le_bytes([zip[26], zip[27]]) as usize;
+        let start = 30 + nlen;
+        assert_eq!(&zip[start..start + 19], b"hello-zip-streaming");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
