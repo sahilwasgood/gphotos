@@ -161,7 +161,7 @@ struct Snapshot {
 
 enum Msg {
     Toast { msg: String, is_error: bool },
-    UploadProgress(usize, usize),
+    UploadProgress(usize, usize, f64),
     Undo(String, Vec<String>),
     PickedDirs(Vec<String>),
     Token(String),
@@ -1384,7 +1384,7 @@ struct App {
     upload_album: String,
     upload_paused: Arc<AtomicBool>,
     upload_cancel: Arc<AtomicBool>,
-    upload_progress: Option<(usize, usize)>,
+    upload_progress: Option<(usize, usize, f64)>,
     last_upload_done: Option<Instant>,
     error_count: usize,
     daily_cap_text: String,
@@ -3785,7 +3785,7 @@ impl eframe::App for App {
                     }
                     self.pending_toasts.push((msg, is_error, Instant::now()));
                 }
-                Msg::UploadProgress(done, total) => {
+                Msg::UploadProgress(done, total, speed) => {
                     if total == 0 {
                         // batch finished: remember when, for the pill below
                         if self.upload_progress.is_some() {
@@ -3793,7 +3793,7 @@ impl eframe::App for App {
                         }
                         self.upload_progress = None;
                     } else {
-                        self.upload_progress = Some((done, total));
+                        self.upload_progress = Some((done, total, speed));
                     }
                 }
                 Msg::PickedDirs(paths) => {
@@ -6108,12 +6108,12 @@ impl App {
                     &account,
                     &pause_flag,
                     &cancel_flag,
-                    &move |done, total, _path| {
-                        let _ = tx_progress.send(Msg::UploadProgress(done, total));
+                    &move |done, total, _path, speed| {
+                        let _ = tx_progress.send(Msg::UploadProgress(done, total, speed));
                     },
                 )
             };
-            let _ = tx.send(Msg::UploadProgress(0, 0));
+            let _ = tx.send(Msg::UploadProgress(0, 0, 0.0));
             if !external && ok && !album.is_empty() {
                 let keys: Vec<String> = serde_json::from_str::<serde_json::Value>(&out)
                     .ok()
@@ -6883,7 +6883,10 @@ impl App {
                             Some("Paused".to_string())
                         } else if self.busy.load(Ordering::Relaxed) {
                             Some(match self.upload_progress {
-                                Some((done, total)) => format!("Backing up · {done}/{total}"),
+                                Some((done, total, speed)) if speed > 0.05 => {
+                                    format!("Backing up · {done}/{total} · {speed:.1} MB/s")
+                                }
+                                Some((done, total, _)) => format!("Backing up · {done}/{total}"),
                                 None => "Preparing upload…".to_string(),
                             })
                         } else if self
@@ -14343,7 +14346,7 @@ fn main() -> eframe::Result<()> {
             &setting("selected_email", ""),
             &AtomicBool::new(false),
             &AtomicBool::new(false),
-            &|_, _, _| {},
+            &|_, _, _, _| {},
         );
         println!("{out}");
         std::process::exit(if ok { 0 } else { 1 });

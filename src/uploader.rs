@@ -1608,7 +1608,7 @@ pub fn state_lookup(entries: &[StateEntry], sha1: &str, size: u64) -> Option<Str
 }
 
 
-pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool, progress: &dyn Fn(usize, usize, &Path)) -> (bool, String) {
+pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: &std::sync::atomic::AtomicBool, cancel: &std::sync::atomic::AtomicBool, progress: &dyn Fn(usize, usize, &Path, f64)) -> (bool, String) {
     let (creds, selected) = load_store();
     let Some(cred) = find_credential(&creds, account, &selected) else {
         let want = if account.is_empty() { "your selected account".to_string() } else { account.to_string() };
@@ -1665,6 +1665,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
         cap_left = daily_cap - done_today;
     }
     let mut skipped = 0usize;
+    let mut last_speed = 0.0f64; // MB/s of the last completed upload
     let total_files = files.len();
     for (idx, f) in files.iter().enumerate() {
         if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -1672,7 +1673,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
             results.push(serde_json::json!({
                 "path": f.to_string_lossy(), "success": false, "error": "cancelled",
             }));
-            progress(idx + 1, total_files, f);
+            progress(idx + 1, total_files, f, 0.0);
             continue;
         }
         limiter.acquire(3);
@@ -1689,7 +1690,7 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
             results.push(serde_json::json!({
                 "path": f.to_string_lossy(), "success": false, "skipped": true, "mediaKey": key,
             }));
-            progress(idx + 1, total_files, f);
+            progress(idx + 1, total_files, f, 0.0);
             continue;
         }
         if cap_left == 0 {
@@ -1698,11 +1699,19 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
                 "path": f.to_string_lossy(), "success": false,
                 "error": format!("daily cap reached (PHOTODROP_DAILY_CAP={daily_cap}) — remaining files not attempted"),
             }));
-            progress(idx + 1, total_files, f);
+            progress(idx + 1, total_files, f, 0.0);
             continue;
         }
+        let started = std::time::Instant::now();
         match upload_one(&cred, &mut cache, f, quality, model) {
             Ok(key) => {
+                let elapsed = started.elapsed().as_secs_f64();
+                let fsize = std::fs::metadata(f).map(|m| m.len()).unwrap_or(0);
+                last_speed = if elapsed > 0.05 && fsize > 0 {
+                    fsize as f64 / 1_048_576.0 / elapsed
+                } else {
+                    0.0
+                };
                 succeeded += 1;
                 if cap_left != usize::MAX {
                     cap_left = cap_left.saturating_sub(1);
@@ -1727,13 +1736,14 @@ pub fn upload_files_native(files: &[PathBuf], mode: &str, account: &str, pause: 
                 }));
             }
             Err(e) => {
+                last_speed = 0.0;
                 failed += 1;
                 results.push(serde_json::json!({
                     "path": f.to_string_lossy(), "success": false, "error": e,
                 }));
             }
         }
-        progress(idx + 1, total_files, f);
+        progress(idx + 1, total_files, f, last_speed);
     }
     let summary = serde_json::json!({
         "total": files.len(), "succeeded": succeeded, "failed": failed, "skipped": skipped,
